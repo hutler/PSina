@@ -1,0 +1,26 @@
+[package]
+name = "psina-lab"
+edition = "2024"
+version = "0.0.1"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+description = "PSina M00 offline component and contract lab"
+
+[dev-dependencies]
+argon2 = "0.5.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jsonschema = { version = "0.46", default-features = false }
+openidconnect = { version = "4.1", default-features = false }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+serde_json = "1"
+
+[profile.test]
+debug = 0
+
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.blake2]
+opt-level = 3
