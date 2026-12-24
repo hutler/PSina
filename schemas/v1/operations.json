@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "operations": [
+    {
+      "operation": "access.preview",
+      "permission": "membership.review",
+      "effect": "read",
+      "replay": "safe",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": false
+    },
+    {
+      "operation": "access.apply",
+      "permission": "membership.approve",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": true
+    },
+    {
+      "operation": "access.revoke",
+      "permission": "membership.revoke",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": true
+    },
+    {
+      "operation": "access.status",
+      "permission": "membership.read",
+      "effect": "read",
+      "replay": "safe",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": false
+    },
+    {
+      "operation": "access.check",
+      "permission": "decision.check",
+      "effect": "read",
+      "replay": "safe",
+      "channels": [
+        "adapter"
+      ],
+      "actors": [
+        "service"
+      ],
+      "step_up": false
+    },
+    {
+      "operation": "grant.issue",
+      "permission": "grant.delegate",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": true
+    },
+    {
+      "operation": "grant.revoke",
+      "permission": "grant.cancel",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "actors": [
+        "human"
+      ],
+      "step_up": true
+    },
+    {
+      "operation": "grant.execute",
+      "permission": "grant.use",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "adapter",
+        "mcp",
+        "cli"
+      ],
+      "actors": [
+        "agent"
+      ],
+      "step_up": false
+    },
+    {
+      "operation": "grant.status",
+      "permission": "grant.inspect",
+      "effect": "read",
+      "replay": "safe",
+      "channels": [
+        "web",
+        "rest",
+        "cli",
+        "mcp"
+      ],
+      "actors": [
+        "human",
+        "agent"
+      ],
+      "step_up": false
+    },
+    {
+      "operation": "events.ack",
+      "permission": "delivery.confirm",
+      "effect": "write",
+      "replay": "receipt",
+      "channels": [
+        "adapter"
+      ],
+      "actors": [
+        "service"
+      ],
+      "step_up": false
+    }
+  ]
+}

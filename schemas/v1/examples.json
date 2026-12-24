@@ -1,0 +1,116 @@
+{
+  "request": {
+    "schema_version": 1,
+    "kind": "request",
+    "request_id": "req-1",
+    "actor_id": "lead-1",
+    "subject_id": "artist-1",
+    "target": {
+      "product": "lode",
+      "installation_id": "lode-a",
+      "project_id": "tide",
+      "object_type": "path",
+      "object_id": "environment"
+    },
+    "operation": "access.apply",
+    "generation": 3,
+    "scope": {
+      "permission": "path.write",
+      "resource_id": "environment"
+    },
+    "expected_version": 4,
+    "idempotency_key": "apply-1",
+    "expires_at": "2027-01-01T00:00:00Z"
+  },
+  "success": {
+    "schema_version": 1,
+    "kind": "response",
+    "request_id": "req-1",
+    "decision_id": "dec-1",
+    "result": "ok",
+    "target": {
+      "product": "lode",
+      "installation_id": "lode-a",
+      "project_id": "tide",
+      "object_type": "path",
+      "object_id": "environment"
+    },
+    "generation": 3,
+    "version": 5,
+    "receipt_id": "receipt-1"
+  },
+  "conflict": {
+    "schema_version": 1,
+    "kind": "response",
+    "request_id": "req-1",
+    "decision_id": "dec-1",
+    "result": "conflict",
+    "reason": "stale_version"
+  },
+  "denied": {
+    "schema_version": 1,
+    "kind": "response",
+    "request_id": "req-1",
+    "decision_id": "dec-1",
+    "result": "denied",
+    "reason": "forbidden"
+  },
+  "unsupported": {
+    "schema_version": 1,
+    "kind": "response",
+    "request_id": "req-1",
+    "decision_id": "dec-1",
+    "result": "unsupported",
+    "reason": "scope_unsupported"
+  },
+  "unknown": {
+    "schema_version": 1,
+    "kind": "response",
+    "request_id": "req-1",
+    "decision_id": "dec-1",
+    "result": "unknown",
+    "reason": "delivery_unknown"
+  },
+  "event": {
+    "schema_version": 1,
+    "kind": "event",
+    "event_id": "event-1",
+    "request_id": "req-1",
+    "actor_id": "lead-1",
+    "target": {
+      "product": "lode",
+      "installation_id": "lode-a",
+      "project_id": "tide",
+      "object_type": "path",
+      "object_id": "environment"
+    },
+    "sequence": 17,
+    "generation": 3,
+    "occurred_at": "2026-12-24T18:00:01Z",
+    "change": "access.assigned"
+  },
+  "link": {
+    "schema_version": 1,
+    "kind": "link",
+    "target": {
+      "product": "lode",
+      "installation_id": "lode-a",
+      "project_id": "tide",
+      "object_type": "path",
+      "object_id": "environment"
+    },
+    "view": "details"
+  },
+  "neighbor": {
+    "schema_version": 1,
+    "kind": "link",
+    "target": {
+      "product": "lode",
+      "installation_id": "lode-b",
+      "project_id": "tide",
+      "object_type": "path",
+      "object_id": "environment"
+    },
+    "view": "details"
+  }
+}

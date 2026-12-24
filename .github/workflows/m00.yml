@@ -9,6 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  products:
+    name: Pinned product contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Read pinned Git objects without executing product code
+        shell: bash
+        run: |
+          export PSINA_SOURCE_ROOT="$RUNNER_TEMP/products"
+          fetch_source() {
+            local path="$PSINA_SOURCE_ROOT/$1"
+            local repo="$2"
+            local rev="$3"
+            shift 3
+            git init --bare --quiet "$path"
+            git -C "$path" fetch --no-tags --quiet --depth=1 "https://github.com/hutler/$repo.git" "$rev" "$@"
+            git -C "$path" update-ref HEAD "$rev"
+          }
+          fetch_source LODEAUDIT Lode 4beae06d2e43b2ebb720d4470fdaa0d449f22c64 \
+            tag lode-v0.5.4 tag desk-v0.5.3 tag unreal-v0.1.0
+          fetch_source POTaskUHA POTaskUHA 1722ef2a9f364280ceec6e40b30970c8818248b3
+          fetch_source Shnir Shnir cdb3ba18bc77a2ae24522a9b2268b4616ff817ed
+          fetch_source smelt UmpaLumpaCDCI 5732bbbcee61186d7b856f95466e7db84c2f7585 tag v1.2.2
+          node tests/compatibility/check.mjs
+
   lab:
     name: ${{ matrix.os }} / clean ${{ matrix.pass }}
     runs-on: ${{ matrix.os }}
@@ -49,5 +81,6 @@ jobs:
           node scripts/licenses.mjs
           cargo fmt --all -- --check
           cargo test --frozen --quiet -- --nocapture
+          cargo test --frozen --quiet --test lab
           cargo clippy --frozen --quiet --all-targets -- -D warnings
           git diff --exit-code
