@@ -46,6 +46,7 @@ jobs:
         run: node scripts/postgres-smoke.mjs
       - name: Clean offline build and tests
         run: |
+          node scripts/licenses.mjs
           cargo fmt --all -- --check
           cargo test --frozen --quiet -- --nocapture
           cargo clippy --frozen --quiet --all-targets -- -D warnings

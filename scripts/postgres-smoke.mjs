@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Client } from 'pg';
 
 const windows = process.platform === 'win32';
 if ((!windows && process.platform !== 'linux') || process.arch !== 'x64' || process.getuid?.() === 0) {
@@ -59,7 +60,8 @@ try {
   }
   const version = run('postgres', ['--version']).trim();
   if (version !== 'postgres (PostgreSQL) 18.7') throw new Error('Unexpected engine: ' + version);
-  writeFileSync(password, randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+  const secret = randomBytes(32).toString('hex');
+  writeFileSync(password, secret + '\n', { mode: 0o600, flag: 'wx' });
   try {
     run('initdb', ['-D', data, '-U', 'psina_lab', '--pwfile=' + password, '--auth=scram-sha-256',
       '--no-locale', '--encoding=UTF8']);
@@ -68,20 +70,34 @@ try {
   }
   writeFileSync(join(data, 'postgresql.auto.conf'),
     "listen_addresses = '127.0.0.1'\nunix_socket_directories = ''\nport = " + port + '\n');
-  const single = ['--single', '-D', data, 'postgres'];
-  run('postgres', single, 'CREATE TABLE smoke (psina_probe integer PRIMARY KEY);\nINSERT INTO smoke VALUES (42);\n');
-  try {
-    control('start', '-l', join(root, 'postgres.log'));
-    run('pg_ctl', ['status', '-D', data]);
-  } finally {
-    if (existsSync(join(data, 'postmaster.pid'))) control('stop', '-m', 'fast');
+  for (const phase of ['write', 'read']) {
+    // Let pg_ctl start the server under its restricted token on Windows.
+    const client = new Client({ host: '127.0.0.1', port, user: 'psina_lab', database: 'postgres',
+      password: secret, ssl: false, connectionTimeoutMillis: 10000, query_timeout: 10000 });
+    try {
+      control('start', '-l', join(root, 'postgres.log'));
+      run('pg_ctl', ['status', '-D', data]);
+      await client.connect();
+      const { rows } = await client.query('SHOW data_directory');
+      const canonical = path => path.replaceAll('\\', '/');
+      if (canonical(rows[0].data_directory) !== canonical(data)) throw new Error('Unexpected server');
+      if (phase === 'write') {
+        await client.query('CREATE TABLE smoke (psina_probe integer PRIMARY KEY)');
+        await client.query('INSERT INTO smoke VALUES ($1)', [42]);
+      } else {
+        const sql = await client.query('SELECT psina_probe FROM smoke');
+        if (sql.rowCount !== 1 || sql.rows[0].psina_probe !== 42) throw new Error('SQL mismatch');
+      }
+    } finally {
+      try { await client.end(); } finally {
+        if (existsSync(join(data, 'postmaster.pid'))) control('stop', '-m', 'fast');
+      }
+    }
   }
-  const sql = run('postgres', single, 'SELECT psina_probe FROM smoke;\n');
-  if (!/psina_probe\s*=\s*"42"/.test(sql)) throw new Error('Unexpected SQL result: ' + sql.trim());
 } finally {
   if (existsSync(join(data, 'postmaster.pid'))) {
     throw new Error('PostgreSQL may still be running. Preserve and inspect ' + root);
   }
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
-console.log(JSON.stringify({ postgres: '18.7', platform: pkg, start: true, stop: true, singleUserSql: 42, cleaned: true }));
+console.log(JSON.stringify({ postgres: '18.7', platform: pkg, restart: true, clientSql: 42, cleaned: true }));
