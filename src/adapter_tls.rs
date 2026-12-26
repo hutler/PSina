@@ -161,7 +161,7 @@ async fn handle_request(
             return Err(());
         }
         let bytes = to_bytes(body, 256 * 1024).await.map_err(|_| ())?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+        let value: Value = crate::proof::parse(&bytes)?;
         if !value.is_object() {
             return Err(());
         }

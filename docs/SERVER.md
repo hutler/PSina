@@ -32,7 +32,7 @@ GRANT USAGE ON SCHEMA psina TO psina_app;
 {"port":5432,"name":"psina","password_file":"/srv/psina-lab/migrator.txt"}
 ```
 
-Из корня репозитория выполните `target/debug/psina migrate /srv/psina-lab/db.json`. Для новой схемы ожидается `schema_version=24` и `applied=24`, при повторе `applied=0`. [Исполнитель миграций](MIGRATIONS.md) сверяет SHA-256 встроенных SQL-файлов с историей и прекращает обновление при расхождении. Перед повтором после потери подключения проверьте состояние БД.
+Из корня репозитория выполните `target/debug/psina migrate /srv/psina-lab/db.json`. Для новой схемы ожидается `schema_version=29` и `applied=29`, при повторе `applied=0`. [Исполнитель миграций](MIGRATIONS.md) сверяет SHA-256 встроенных SQL-файлов с историей и прекращает обновление при расхождении. Перед повтором после потери подключения проверьте состояние БД.
 
 Для подключения установок продуктов настройте [порт mTLS](ADAPTER-TLS.md) и [режим адаптера](ADAPTERS.md). По умолчанию порт выключен.
 

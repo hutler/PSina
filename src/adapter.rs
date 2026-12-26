@@ -18,7 +18,12 @@ pub async fn dispatch(
         return Err(());
     }
     let mut hash = None;
-    if body["action"] == "check" {
+    let machine = body["action"] == "machine";
+    let receipt = body["action"] == "machine-result";
+    if machine {
+        body = crate::proof::verify(id, body)?;
+    }
+    if !machine && body["action"] == "check" {
         let token = body
             .as_object_mut()
             .ok_or(())?
@@ -28,13 +33,23 @@ pub async fn dispatch(
         hash = Some(Sha256::digest(token.as_bytes()).to_vec());
     }
     let client = database::open(db).await.map_err(|_| ())?;
-    let row = client
-        .query_one(
-            "SELECT psina.adapter_rpc($1,$2,$3::text::jsonb,$4)::text",
-            &[&id, &fingerprint, &body.to_string(), &hash],
-        )
-        .await
-        .map_err(|_| ())?;
+    let json = body.to_string();
+    let row = if machine || receipt {
+        client
+            .query_one(
+                "SELECT psina.machine_rpc($1,$2,$3::text::jsonb,$4)::text",
+                &[&id, &fingerprint, &json, &machine],
+            )
+            .await
+    } else {
+        client
+            .query_one(
+                "SELECT psina.adapter_rpc($1,$2,$3::text::jsonb,$4)::text",
+                &[&id, &fingerprint, &json, &hash],
+            )
+            .await
+    }
+    .map_err(|_| ())?;
     let value = row
         .try_get::<_, Option<&str>>(0)
         .map_err(|_| ())?

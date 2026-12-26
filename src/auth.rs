@@ -148,7 +148,11 @@ async fn handle(
         let req = Request {
             headers,
             peer: peer.ip().to_string(),
-            fields: serde_json::from_slice(&bytes).map_err(|_| Denied)?,
+            fields: if action == "machine" {
+                crate::proof::parse(&bytes).map_err(|_| Denied)?
+            } else {
+                serde_json::from_slice(&bytes).map_err(|_| Denied)?
+            },
         };
         require(
             req.header("origin") == service.origin

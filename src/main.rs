@@ -6,6 +6,7 @@ mod database;
 mod external;
 mod oidc;
 mod password;
+mod proof;
 mod server;
 
 use std::{path::Path, process::ExitCode};

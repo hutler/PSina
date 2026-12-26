@@ -149,3 +149,11 @@ jobs:
         run: |
           node scripts/test-adapters.mjs
           git diff --exit-code
+      - name: M07 signed executor identities, key rotation, atomic effects and five-second guard
+        run: |
+          node --test scripts/test-proof.mjs scripts/test-machine-client.mjs
+          node scripts/test-executors.mjs
+      - name: A07 exact grants, revocation during work, delayed results and service review
+        run: |
+          node scripts/test-machines.mjs
+          git diff --exit-code

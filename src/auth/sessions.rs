@@ -130,14 +130,14 @@ impl Service {
         }
         let mut reply = Reply(json!({"ok":true}), None);
         match action {
-            "adapter" => {
+            "adapter" | "machine" => {
                 let body = r.fields.to_string();
-                let row = tx
-                    .query_one(
-                        "SELECT psina.adapter_command($1,$2,$3::text::jsonb)::text",
-                        &[&id, &sid, &body],
-                    )
-                    .await?;
+                let query = if action == "machine" {
+                    "SELECT psina.machine_command($1,$2,$3::text::jsonb)::text"
+                } else {
+                    "SELECT psina.adapter_command($1,$2,$3::text::jsonb)::text"
+                };
+                let row = tx.query_one(query, &[&id, &sid, &body]).await?;
                 reply.0 = serde_json::from_str(row.get::<_, Option<&str>>(0).ok_or(Denied)?)
                     .map_err(|_| Denied)?;
             }
