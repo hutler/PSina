@@ -2,6 +2,12 @@ name: PSina POTaskUHA integration
 on:
   push:
     branches: [main, 'm11/**']
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -60,6 +66,10 @@ jobs:
           cargo build --locked --quiet --bin psina --example lab-cert
           cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p potask-store --example legacy
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p potask-store --example psina
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: A11 upgrade, two identities, team scope, live revocation, lease expiry and rollback
         run: node scripts/test-potask.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -72,3 +82,6 @@ jobs:
         run: |
           node scripts/ci.mjs
           sha256sum target/debug/potask${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

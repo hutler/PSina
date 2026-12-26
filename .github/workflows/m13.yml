@@ -2,6 +2,12 @@ name: PSina Shnir integration
 on:
   push:
     branches: [main, 'm13/**']
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -63,6 +69,10 @@ jobs:
           cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: A13 migrate, verify raw and summary access, rotate credentials and roll back
         run: |
           node scripts/test-shnir.mjs
@@ -86,3 +96,6 @@ jobs:
             ${{ runner.temp }}/shnir.json
             ${{ runner.temp }}/maintenance-shnir.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

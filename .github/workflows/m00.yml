@@ -3,6 +3,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -86,9 +92,13 @@ jobs:
           cargo test --frozen --quiet --test lab
           cargo clippy --frozen --quiet --all-targets -- -D warnings
           git diff --exit-code
+      - run: cargo build --frozen --quiet --bin psina --example lab-cert
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: M01 HTTPS, migrations, audit, concurrent commands and restart
         run: |
-          cargo build --frozen --quiet --bin psina --example lab-cert
           node scripts/test-server.mjs
           git diff --exit-code
       - name: M02 activation, passwords, rate limits and recovery invariants
@@ -175,3 +185,6 @@ jobs:
             target/a08/portal-*.png
             target/a08/examples-*.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

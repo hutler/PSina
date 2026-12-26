@@ -2,6 +2,12 @@ name: PSina Smelter integration
 on:
   push:
     branches: [main, 'm14/**']
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -56,6 +62,10 @@ jobs:
           npm --prefix product/web ci --no-audit --no-fund
           npm --prefix product/web run build
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: Exercise Smelter server regressions and prepare the native fixture test
         working-directory: product
         run: |
@@ -70,3 +80,6 @@ jobs:
             ${{ runner.temp }}/smelter.json
             ${{ runner.temp }}/maintenance-smelter.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

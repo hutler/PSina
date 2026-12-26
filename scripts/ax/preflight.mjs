@@ -1,7 +1,7 @@
 // Run with a trusted Node AFTER independent verification of the signed carrier.
 // The result is deliberately insufficient to accept AX.
 import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash,createPublicKey,verify as verifySignature} from 'node:crypto';
 import {chmodSync,cpSync,lstatSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {request} from 'node:https';
 import {tmpdir} from 'node:os';
@@ -47,8 +47,20 @@ function packageTest([directory,toolkit,publicKeySha256,manifestSha256,...extra]
   }
   step='signature';
   const proof=verify(root);
+  step='release_index';
+  const indexBytes=readFileSync(join(trusted,'index.json'));
+  const pub=createPublicKey({type:'spki',format:'der',key:readFileSync(key)});
+  need(pub.asymmetricKeyType==='ed25519' &&
+    verifySignature(null,indexBytes,pub,readFileSync(join(trusted,'index.sig'))));
+  const index=JSON.parse(indexBytes);
+  const pkg=index.packages[process.platform==='win32'?'windows-2022':'ubuntu-24.04'];
+  need(index.version===version && index.keySha256===publicKeySha256 &&
+    pkg.platform===proof.platform && pkg.manifestSha256===manifestSha256 && pkg.files===proof.count);
   step='inventory';
   const files=new Map(read(join(root,'manifest.json')).files.map(f=>[f.path,f.sha256]));
+  const ext=process.platform==='win32'?'.exe':'';
+  need(pkg.binarySha256===files.get('bin/psina'+ext) && pkg.binarySha256===files.get('bin/psina-server'+ext) &&
+    pkg.sbomSha256===files.get('sbom.json'));
   const ax='scripts/ax/preflight.mjs';
   need(files.get(ax)===sha(readFileSync(fileURLToPath(import.meta.url))));
   for(const name of ['verify.mjs','install/main.mjs','install/plan.mjs','install/linux.mjs',
@@ -62,6 +74,7 @@ function packageTest([directory,toolkit,publicKeySha256,manifestSha256,...extra]
   step='bill_of_materials';
   need(/^[a-f0-9]{40}$/.test(commit) && contract===1 && sbom.format==='psina-rc-sbom-v1' &&
     sbom.version===version && sbom.platform===proof.platform && sbom.commit===commit &&
+    index.commit===commit && index.run===sbom.run &&
     sbom.psina.source===commit && sbom.psina.profile==='release' &&
     sbom.psina.cargoLockSha256===files.get('Cargo.lock') &&
     sbom.psina.npmLockSha256===files.get('package-lock.json') &&
@@ -129,7 +142,8 @@ function packageTest([directory,toolkit,publicKeySha256,manifestSha256,...extra]
   }
   step='original';
   verify(root);
-  return {check:'package',commit,publicKeySha256,manifestSha256,files:proof.count,node:runtime.stdout.trim(),
+  return {check:'package',commit,publicKeySha256,manifestSha256,binarySha256:pkg.binarySha256,
+    sbomSha256:pkg.sbomSha256,files:proof.count,node:runtime.stdout.trim(),
     adapters,damagedFileRejected:true,damagedSignatureRejected:true,originalValid:true};
 }
 

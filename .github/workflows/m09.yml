@@ -2,6 +2,12 @@ name: PSina offline installation
 on:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -10,7 +16,7 @@ permissions:
 jobs:
   install:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +44,18 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           cargo build --frozen --quiet --bin psina --example lab-cert
           node --test tests/bundle/*.test.mjs
-          node scripts/bundle/build.mjs "$RUNNER_TEMP/psina-a09"
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
+      - name: Select the verified medium
+        run: |
+          if [[ "${{ inputs.frozen }}" == "true" ]]; then
+            mkdir "$RUNNER_TEMP/psina-a09"
+            cp -R "$RUNNER_TEMP/rc/delivery" "$RUNNER_TEMP/rc/trusted" "$RUNNER_TEMP/psina-a09/"
+          else
+            node scripts/bundle/build.mjs "$RUNNER_TEMP/psina-a09"
+          fi
           target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
           touch "$RUNNER_TEMP/psina-a09/runner-only"
           git diff --exit-code
@@ -83,3 +100,6 @@ jobs:
             ${{ runner.temp }}/psina-a09/evidence/manifest.json
             ${{ runner.temp }}/psina-a09/evidence/report.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

@@ -84,12 +84,14 @@ async function checkSession(ctx,pairs) {
   assert.deepEqual(rows.map(r=>r.client_id).sort(),clients.sort());
   const {rights}=await access(owner,'matrix',{project,subject:actor.id});
   assert.deepEqual(rights.map(r=>r.operation).sort(),['channel.package','revision.read','summary.read','team.tasks']);
-  const links=[];
+  const links=[],crossClient=[];
   for(const [site,login] of pairs) {
     const [right]=rights.filter(r=>r.installation_id===site.installation);
     assert.ok(await site.check(login.accessToken,right));
     for(const [other,foreign] of pairs) {
-      if(site!==other) assert.equal(await site.check(foreign.accessToken,right),false,'OIDC audience confusion');
+      if(site===other) continue;
+      assert.equal(await site.check(foreign.accessToken,right),false,'OIDC audience confusion');
+      crossClient.push({from:other.kind,to:site.kind,operation:right.operation});
     }
     const {rowCount}=await db.migrator.query(`SELECT 1 FROM psina.links
       WHERE id=$1 AND principal_id=$2 AND installation_id=$3 AND local_id=$4 AND status='active'`,
@@ -97,7 +99,8 @@ async function checkSession(ctx,pairs) {
     assert.equal(rowCount,1);
     links.push({product:site.kind,installation:site.installation,local:site.local_id,id:site.link_id});
   }
-  return links;
+  assert.equal(crossClient.length,12);
+  return {links,crossClient};
 }
 
 async function lineage(ctx,server,store) {
@@ -142,7 +145,7 @@ async function lineage(ctx,server,store) {
     objects:new Map([['rev2',target]]),executors:new Map()});
   const read=()=>reader.read(local.token,'rev2',target);
   const seen=await read();
-  assert.ok(seen.revision===target.revision && seen.path===target.path && seen.object_id);
+  assert.ok(seen.revision===target.revision && seen.path===target.path && seen.object_id && seen.receipt_id);
   const content=Buffer.from(seen.prefix_base64,'base64');
   assert.equal(content.length,seen.size);
   assert.deepEqual(JSON.parse(content.toString()),fixture.source);
@@ -190,7 +193,7 @@ async function lineage(ctx,server,store) {
       const summary=await errors.signIn(reportSite,reportIdentity);
       const clients=[[taskSite,taskIdentity],[sourceSite,sourceIdentity],[buildSite,buildIdentity],
         [reportSite,reportIdentity]];
-      const links=await checkSession(ctx,clients);
+      const {links,crossClient}=await checkSession(ctx,clients);
       const entry=await session.run('head',{channel:'qa'});
       const location={channel:'qa',event:entry.event,attempt:entry.attempt,run:entry.run,sha256:entry.sha256};
       const chunks=[];
@@ -203,6 +206,7 @@ async function lineage(ctx,server,store) {
       const foreign=sm.select("SELECT attempt_id FROM runs JOIN pipelines USING(pipeline_id) WHERE project='other'")[0];
       await reject('Smelter foreign attempt',session.run('package',{...location,attempt:foreign.attempt_id,offset:0}));
       const result=await publishSummary({root,api:reports,f:sh,record,entry,summary,subject:artists.a.id});
+      denied.push('Shnir publish by ingest actor','Shnir mismatched report digest');
       await reject('Shnir foreign summary',summary.run('summary',{project:'north'}));
       await reject('Shnir dump',summary.run('dump',{event:sh.files.event,file:'private-dump'}));
       await reject('Shnir attachment',summary.run('attachment',{event:sh.files.event,file:'private-log'}));
@@ -244,8 +248,9 @@ async function lineage(ctx,server,store) {
       };
       return {versions,subject:artists.a.id,links,project,assignments:[first,second],
         chain:{task:{...fixture.source,author:fixture.author},revision:source,
-          build:{...location,pipeline:record.pipeline_id,worker:record.agent_id,assignedBy:record.actor},summary:result},
-        checks:{oneSession:true,crossClientDenials:12,denied,syncMs,remainingRights:0,
+          build:{...location,pipeline:record.pipeline_id,worker:record.agent_id,assignedBy:record.actor,
+            result:record.result,package:record.package},summary:result},
+        checks:{oneSession:true,crossClientDenials:crossClient.length,crossClient,denied,syncMs,remainingRights:0,
           privateDataDisclosed:false,control:manifest.control.snapshot,north:manifest.north.snapshot,
           shnirHistory:sh.before,smelterHistory:sm.baseline}};
     });

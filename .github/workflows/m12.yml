@@ -2,6 +2,12 @@ name: PSina joint pilot
 on:
   push:
     branches: [main, 'm12/**']
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -96,6 +102,10 @@ jobs:
             mine/lode/target/debug/lode*
             product/target/debug/examples/psina*
             legacy/target/debug/examples/legacy*
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: Joint pilot in a disposable lab
         run: node scripts/test-pilot.mjs
       - name: Keep the version manifest, assignment IDs and rollback measurements
@@ -104,3 +114,6 @@ jobs:
           name: A12-${{ matrix.os }}
           path: ${{ runner.temp }}/pilot.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs

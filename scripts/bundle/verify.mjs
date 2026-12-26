@@ -79,10 +79,13 @@ async function checkContent(path, entry) {
   check(regular(path, entry.size) === entry.size, 'invalid_size');
   const hash = createHash('sha256');
   let tail = '';
+  // jose 6.3.1 checks pkcs8.indexOf against the PEM header literal. Require the exact upstream bytes.
+  const parser = entry.path === 'node_modules/jose/dist/webapi/key/import.js' &&
+    entry.sha256 === 'bc81b4854abd43d638b341c62218868da86db74f806e0975b4faeabc1870a4bd';
   for await (const chunk of createReadStream(path)) {
     hash.update(chunk);
     const text = tail + chunk.toString('latin1');
-    check(!/-----BEGIN (?:[A-Z0-9 ]{1,40} )?PRIVATE KEY-----/.test(text), 'key_material');
+    check(parser || !/-----BEGIN (?:[A-Z0-9 ]{1,40} )?PRIVATE KEY-----/.test(text), 'key_material');
     tail = text.slice(-80);
   }
   check(hash.digest('hex') === entry.sha256, 'hash_mismatch');

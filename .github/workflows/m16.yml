@@ -3,9 +3,19 @@ on:
   push:
     branches: ['m16/**']
   workflow_dispatch:
+    inputs:
+      full:
+        type: boolean
+        description: Rebuild without cache and run regressions and hosted measurements
+        default: false
+      authorized:
+        type: boolean
+        description: I registered with Microsoft and accept Windows Server 2022 Evaluation and VC++ x64 Redistributable terms for this VM
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_INCREMENTAL: 0
@@ -39,12 +49,13 @@ jobs:
           node --test tests/bundle/*.test.mjs
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: release
+        if: inputs.full != true
         with:
           key: rc-v1-${{ runner.os }}-${{ hashFiles('Cargo.*','src/**','web/**','migrations/**','build.rs') }}
           path: target/release/psina${{ runner.os == 'Windows' && '.exe' || '' }}
       - if: steps.release.outputs.cache-hit != 'true'
         run: cargo build --frozen --release --quiet --bin psina
-      - if: steps.release.outputs.cache-hit != 'true'
+      - if: steps.release.outputs.cache-hit != 'true' && inputs.full != true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.release.outputs.cache-primary-key }}
@@ -139,3 +150,116 @@ jobs:
     with:
       os: ${{ matrix.os }}
       candidate: RC-${{ matrix.os }}
+
+  load:
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        mode: ${{ fromJSON(inputs.full && '["smoke","hosted"]' || '["smoke"]') }}
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - shell: bash
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --quiet --example lab-cert
+      - uses: ./.github/actions/candidate
+        with:
+          candidate: RC-${{ matrix.os }}
+      - name: Measure the synthetic profile without granting F16 acceptance
+        run: node scripts/load/smoke.mjs ${{ matrix.mode == 'hosted' && '--hosted' || '' }}
+      - run: node scripts/rc/assert.mjs
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Load-${{ matrix.mode }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/load-${{ matrix.mode }}/report.json
+            ${{ runner.temp }}/load-${{ matrix.mode }}/node.json
+            ${{ runner.temp }}/load-${{ matrix.mode }}/run.json
+            ${{ runner.temp }}/load-${{ matrix.mode }}/samples.ndjson
+            ${{ runner.temp }}/load-${{ matrix.mode }}/telemetry.ndjson
+          if-no-files-found: error
+
+  m00:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m00.yml
+    with:
+      frozen: true
+
+  m09:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m09.yml
+    with:
+      frozen: true
+
+  m10:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m10.yml
+    with:
+      frozen: true
+
+  m11:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m11.yml
+    with:
+      frozen: true
+
+  m12:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m12.yml
+    with:
+      frozen: true
+
+  m13:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m13.yml
+    with:
+      frozen: true
+
+  m14:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m14.yml
+    with:
+      frozen: true
+
+  m15:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/m15.yml
+    with:
+      frozen: true
+
+  reboot-linux:
+    if: inputs.full
+    needs: verify
+    uses: ./.github/workflows/reboot-linux.yml
+    with:
+      frozen: true
+
+  reboot-windows:
+    if: inputs.full && inputs.authorized
+    needs: verify
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/reboot-windows.yml
+    with:
+      frozen: true
+      authorized: ${{ inputs.authorized }}

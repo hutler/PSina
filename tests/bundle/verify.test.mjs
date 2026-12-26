@@ -202,3 +202,14 @@ test('all SQL migrations of this revision fit the signed bundle layout', t => {
   seal();
   run();
 });
+
+test('only the exact pinned jose parser can contain its PEM marker', t => {
+  const name = 'node_modules/jose/dist/webapi/key/import.js';
+  const upstream = readFileSync(new URL('../../' + name, import.meta.url));
+  for (const changed of [false, true]) {
+    const { add, seal, run } = fixture(t);
+    add(name, changed ? Buffer.concat([upstream, Buffer.from(' ')]) : upstream);
+    seal();
+    run(changed ? 'key_material' : undefined);
+  }
+});

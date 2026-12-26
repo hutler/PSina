@@ -72,17 +72,20 @@ export function packageEvidence(store,entry,bytes,expected) {
   const raw=readFileSync(join(store.root,'artifacts',record.report));
   assert.equal(hash(raw),record.report);
   const report=raw.toString().trim().split('\n').map(line=>JSON.parse(line));
-  assert.equal(report.find(r=>r.event==='build').sha256,entry.sha256);
-  assert.equal(report.find(r=>r.event==='result').status,'passed');
-  return record;
+  const build=report.find(r=>r.event==='build'),result=report.find(r=>r.event==='result').status;
+  assert.ok(build.engine && build.package===record.package && build.sha256===entry.sha256);
+  assert.equal(result,'passed');
+  return {...record,result,release:build.engine};
 }
 
 export async function publishSummary({root,api,f,record,entry,summary,subject}) {
-  const platform=process.platform==='win32'?'windows-x64':'linux-x64';
+  // Match Shnir's native Smelter importer. A .bin fixture is not a PE image,
+  // and a runner's OS does not establish a package's target platform.
+  const platform=record.package.endsWith('.exe')?'windows-x64':'unknown';
   const project='tide',instance='smelter';
   // Shnir uses this identity tuple to disambiguate retries in the same project.
   const build_id=hash(JSON.stringify([instance,project,entry.run,entry.attempt,'game.jsonl',0]));
-  const manifest={schema_version:1,project_id:project,release:'demo',build_id,platform,channel:'qa',
+  const manifest={schema_version:1,project_id:project,release:record.release,build_id,platform,channel:'qa',
     ci:{provider:'smelter',instance,project,run_id:entry.run,attempt_id:entry.attempt},
     package:{name:record.package,size:entry.size,sha256:entry.sha256},report_sha256:record.report,
     sources:[{kind:'lode',root:'assets',instance:'lode-sq',depot:target.depot,branch:target.branch,
@@ -90,7 +93,7 @@ export async function publishSummary({root,api,f,record,entry,summary,subject}) 
   const event_id='sm-'+build_id;
   const event={schema_version:1,event_id,kind:'diagnostic',severity:'error',environment:'ci',
     occurred_at:new Date(record.created_at).toISOString(),build_id,attachments:[],channel:'qa',
-    message:'Smelter passed',tags:{report_sha256:record.report,result:'passed'}};
+    message:'Smelter '+record.result,tags:{report_sha256:record.report,result:record.result}};
   const aggregate=async count=>{
     const result=await summary.run('summary');
     assert.ok(same(result,{items:[{severity:'error',count}]}),'Unexpected Shnir disclosure');
@@ -111,7 +114,7 @@ export async function publishSummary({root,api,f,record,entry,summary,subject}) 
   const [saved]=imported;
   assert.ok(saved.trust==='trusted' && saved.issue);
   const data=JSON.parse(saved.manifest);
-  for(const key of ['sources','ci','package','report_sha256','channel'])
+  for(const key of ['sources','ci','package','report_sha256','channel','release','platform'])
     assert.deepEqual(data[key],manifest[key]);
   const actions=inspect(root,`SELECT action,actor,subject FROM audit WHERE project='tide'
     AND action IN ('register_build','import_smelter','psina.summary')`);

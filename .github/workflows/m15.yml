@@ -2,6 +2,12 @@ name: PSina operations
 on:
   push:
     branches: [main, 'm15/**']
+  workflow_call:
+    inputs:
+      frozen:
+        description: Use the signed candidate from this workflow run
+        required: true
+        type: boolean
   workflow_dispatch:
     inputs:
       acceptance:
@@ -77,6 +83,10 @@ jobs:
           path: |
             target/debug/psina*
             target/debug/examples/lab-cert*
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: T151 readiness, time trust, backup age, offline adapter and safe archive
         run: node scripts/test-diagnostics.mjs
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -109,3 +119,6 @@ jobs:
             ${{ runner.temp }}/diagnostics.json
             ${{ runner.temp }}/recovery.json
           if-no-files-found: error
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs
