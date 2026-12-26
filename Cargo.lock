@@ -1938,19 +1938,23 @@ dependencies = [
 
 [[package]]
 name = "psina"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
  "axum-server",
  "chrono",
+ "data-encoding",
  "jsonschema",
  "openidconnect",
+ "rand_core 0.6.4",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tokio",
  "tokio-postgres",
 ]

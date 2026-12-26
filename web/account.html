@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PSina · Аккаунт студии</title>
+  <link rel="stylesheet" href="/account.css">
+  <script defer src="/account.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true"></span>PSina</div>
+      <button id="logout" type="button" class="secondary" hidden>Выйти</button>
+    </header>
+    <noscript>Для работы с аккаунтом включите JavaScript в браузере.</noscript>
+    <p id="status" role="status" tabindex="-1" hidden></p>
+    <button id="retry" type="button" class="secondary" hidden>Повторить загрузку сеансов</button>
+
+    <section id="guest" hidden>
+      <nav aria-label="Доступ к аккаунту">
+        <button type="button" id="tab-login" data-mode="login" aria-pressed="true">Вход</button>
+        <button type="button" id="tab-activate" data-mode="activate">Приглашение</button>
+        <button type="button" id="tab-recover" data-mode="recover">Восстановление</button>
+      </nav>
+      <h1 id="title" tabindex="-1">Вход в студию</h1>
+      <p class="hint" id="intro"></p>
+      <form method="post" id="access" autocomplete="off">
+        <label hidden>Идентификатор студии<input name="studio" autocapitalize="off" spellcheck="false" disabled required></label>
+        <label>Логин<input name="login" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
+        <label hidden>Одноразовый токен<input type="password" name="token" disabled required></label>
+        <label><span id="password-label">Пароль</span><input name="password" type="password" required></label>
+        <div id="pairing" hidden>
+          <p>Добавьте аккаунт в приложение для кодов. Введите ключ вручную и выберите TOTP, SHA-1, 6 цифр, 30 секунд.</p>
+          <code id="seed"></code>
+          <button class="link" id="restart" type="button">Начать заново</button>
+        </div>
+        <label><span id="code-label">Код из приложения или резервный код</span>
+          <input name="code" autocapitalize="off" spellcheck="false" required>
+        </label>
+        <button type="submit" id="submit">Войти</button>
+      </form>
+      <details>
+        <summary>Аварийный доступ владельца</summary>
+        <p class="hint">Профиль узла служит только для восстановления владельца. Он не открывает доступ к проектам.</p>
+        <button class="secondary" type="button" id="rescue" data-mode="emergency">Получить токен восстановления</button>
+        <button class="link" type="button" id="enroll" data-mode="emergency-enroll">Настроить профиль с консоли</button>
+      </details>
+    </section>
+
+    <div id="account" hidden>
+      <h1 id="identity" tabindex="-1"></h1>
+      <section>
+        <h2>Сеансы</h2>
+        <ul id="devices"></ul>
+        <div class="row">
+          <button class="secondary" id="refresh" type="button">Обновить</button>
+          <button class="danger" id="logout-all" type="button">Выйти на всех устройствах</button>
+        </div>
+      </section>
+      <section>
+        <h2>Безопасность</h2>
+        <p class="hint">Для важных действий подтвердите вход кодом из приложения. Подтверждение действует 5 минут.</p>
+        <form id="reauth" class="row" method="post" autocomplete="off">
+          <label>Код из приложения<input name="code" inputmode="numeric" pattern="[0-9]{6}" required></label>
+          <button type="submit">Подтвердить</button>
+        </form>
+        <details>
+          <summary>Заменить приложение для кодов</summary>
+          <p class="hint">Для замены после потери устройства войдите с резервным кодом. Смена приложения завершит все сеансы и заменит резервные коды.</p>
+          <button type="button" class="secondary" id="replace">Получить новый ключ</button>
+          <form id="rotate" method="post" autocomplete="off" hidden>
+            <p>Добавьте этот ключ в новое приложение TOTP (SHA-1, 6 цифр, 30 секунд).</p>
+            <code id="replacement"></code>
+            <label>Текущий пароль<input name="password" type="password" required></label>
+            <label>Код нового приложения<input name="code" inputmode="numeric" pattern="[0-9]{6}" required></label>
+            <button type="submit">Заменить и выйти</button>
+          </form>
+        </details>
+        <details>
+          <summary>Сменить пароль</summary>
+          <p class="hint">От 15 до 128 символов. После смены пароля все сеансы завершатся.</p>
+          <form id="password" method="post" autocomplete="off">
+            <label>Текущий пароль<input name="password" type="password" required></label>
+            <label>Новый пароль<input name="new_password" type="password" required></label>
+            <button type="submit">Сменить пароль и выйти</button>
+          </form>
+        </details>
+        <details>
+          <summary>Резервные коды</summary>
+          <p class="hint">Старые коды перестанут действовать. Новые коды можно увидеть только один раз.</p>
+          <button type="button" class="secondary" id="codes">Выпустить новые коды</button>
+        </details>
+      </section>
+      <section id="owner" hidden>
+        <h2>Доступ сотрудников</h2>
+        <p class="hint">Для регистрации пригласите сотрудника, затем подтвердите его аккаунт. Перед восстановлением отдельно проверьте личность сотрудника.</p>
+        <form id="manage" method="post" autocomplete="off">
+          <label>Логин сотрудника<input name="login" autocapitalize="off" spellcheck="false" required maxlength="64"></label>
+          <label>Действие
+            <select name="action">
+              <option value="invite">Создать приглашение</option>
+              <option value="confirm">Подтвердить аккаунт</option>
+              <option value="cancel">Отменить приглашение</option>
+              <option value="approve">Разрешить восстановление</option>
+            </select>
+          </label>
+          <button type="submit">Продолжить</button>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog id="secrets" aria-labelledby="secret-title">
+    <h2 id="secret-title"></h2>
+    <p class="hint" id="secret-help"></p>
+    <div id="values"></div>
+    <button id="done" type="button">Готово</button>
+  </dialog>
+</body>
+</html>

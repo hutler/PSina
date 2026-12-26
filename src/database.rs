@@ -7,9 +7,15 @@ const SCRIPTS: &[&str] = &[
     include_str!("../migrations/003_audit.sql"),
     include_str!("../migrations/004_policy.sql"),
     include_str!("../migrations/005_receipts.sql"),
+    include_str!("../migrations/006_enrollment.sql"),
+    include_str!("../migrations/007_attempts.sql"),
+    include_str!("../migrations/008_factors.sql"),
+    include_str!("../migrations/009_sessions.sql"),
+    include_str!("../migrations/010_recovery.sql"),
+    include_str!("../migrations/011_emergency.sql"),
 ];
 
-async fn open(db: &Config) -> Result<Client, tokio_postgres::Error> {
+pub async fn open(db: &Config) -> Result<Client, tokio_postgres::Error> {
     let (client, connection) = db.connect(NoTls).await?;
     tokio::spawn(async move {
         let _ = connection.await;

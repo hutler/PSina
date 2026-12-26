@@ -1,0 +1,168 @@
+// Disposable M02 HTTPS lab. The CLI's one-time bootstrap output stays in memory.
+import { spawn, spawnSync } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { request } from 'node:https';
+import { join, resolve } from 'node:path';
+import { withPostgres } from './lab-pg.mjs';
+
+const exe = name => resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug',
+  name + (process.platform === 'win32' ? '.exe' : ''));
+const service = exe('psina');
+
+function run(file, args) {
+  const cmd = spawnSync(file, args, { windowsHide:true, encoding:'utf8', timeout:30000 });
+  if (cmd.error) throw cmd.error;
+  // Do not echo stdout or stderr in failure diagnostics.
+  if (cmd.status === 1 && !cmd.stdout && cmd.stderr.trim() === 'psina: bootstrap_denied') {
+    throw new Error('bootstrap_denied');
+  }
+  if (cmd.status !== 0 || cmd.stderr) throw new Error('Account lab command failed: ' + cmd.status);
+  return cmd.stdout;
+}
+
+function parse(raw) {
+  try { return JSON.parse(raw); }
+  catch { throw new Error('Expected JSON in account lab'); }
+}
+
+// Independent RFC 6238 / RFC 4226 client. The seed from /auth/setup is Base32.
+export function totp(seed, offset = 0) {
+  const bytes = [];
+  let value = 0, bits = 0;
+  if (typeof seed !== 'string' || !/^[A-Z2-7]+=*$/i.test(seed)) throw new Error('Invalid test seed');
+  for (const char of seed.toUpperCase().replace(/=+$/, '')) {
+    value = (value << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >>> bits) & 255);
+    }
+  }
+  if (!bytes.length || bits >= 5 || (value & ((1 << bits) - 1))) throw new Error('Invalid test seed');
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + offset));
+  const mac = createHmac('sha1', Buffer.from(bytes)).update(counter).digest();
+  const number = mac.readUInt32BE(mac[19] & 15) & 0x7fffffff;
+  return String(number % 1000000).padStart(6,'0');
+}
+
+function exchange(url, ca, method, headers = {}, body) {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers, ca, agent:false, rejectUnauthorized:true }, res => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => raw += chunk);
+      res.on('error', reject);
+      res.on('end', () => resolve({status:res.statusCode, headers:res.headers, raw}));
+    });
+    req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('Account lab HTTPS timeout')));
+    req.end(body);
+  });
+}
+
+export async function withAccounts(test) {
+  return withPostgres(async db => {
+    const save = (name, data) => {
+      const file = join(db.root, name);
+      writeFileSync(file, data, { mode:0o600, flag:'wx' });
+      return file;
+    };
+    const tls = join(db.root, 'tls');
+    run(exe('examples/lab-cert'), [tls]);
+    const caFile = join(tls, 'ca.pem');
+    const ca = readFileSync(caFile);
+    const database = { name:'postgres', port:db.port, password_file:save('runtime', db.appPassword) };
+    const migration = save('migrate.json', JSON.stringify({
+      ...database, password_file:save('migration', db.migratorPassword)
+    }));
+    const config = save('server.json', JSON.stringify({
+      database, listen:'127.0.0.1:0', server_name:'127.0.0.1', ca_file:caFile,
+      factor_key_file:save('factor-key', randomBytes(32)),
+      certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
+    }));
+    run(service, ['migrate', migration]);
+    const bootstrap = (studio, login) => {
+      const result = parse(run(service, ['bootstrap', migration, studio, login]));
+      if (typeof result.token !== 'string' || !result.token) throw new Error('No bootstrap token');
+      return result.token;
+    };
+
+    let base, stop, log = '';
+    async function restart() {
+      if (stop) await stop();
+      const child = spawn(service, ['serve', config, '--supervised'], { windowsHide:true });
+      const done = new Promise(resolve => child.once('close', resolve));
+      child.stdin.on('error', () => {}); // The process may exit before stdin is closed.
+      stop = async () => {
+        stop = null;
+        const kill = setTimeout(() => child.kill(), 10000);
+        child.stdin.end();
+        const code = await done;
+        clearTimeout(kill);
+        if (code !== 0) throw new Error('Account lab service exited with ' + code);
+      };
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', data => log += data);
+      const first = await new Promise((resolve, reject) => {
+        let stdout = '';
+        const timer = setTimeout(() => reject(new Error('Account lab startup timeout')), 20000);
+        child.once('error', reject);
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', chunk => log += chunk);
+        const firstLine = chunk => {
+          stdout += chunk;
+          const end = stdout.indexOf('\n');
+          if (end !== -1) {
+            clearTimeout(timer);
+            child.stdout.off('data', firstLine);
+            resolve(stdout.slice(0, end));
+          }
+        };
+        child.stdout.on('data', firstLine);
+        done.then(() => {
+          clearTimeout(timer);
+          reject(new Error('No account lab listener'));
+        });
+      });
+      const { listening } = parse(first);
+      if (!/^127\.0\.0\.1:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
+      base = 'https://' + listening;
+      const ready = await exchange(base + '/readyz', ca, 'GET');
+      if (ready.status !== 200 || !parse(ready.raw).ready) throw new Error('Account lab is not ready');
+      return base;
+    }
+
+    function client(browserName = 'PSina-lab') {
+      const c = {
+        cookie:'', csrf:'', setCookie:[],
+        async post(action, body = {}, extra = {}) {
+          const headers = {
+            'Content-Type':'application/json', 'User-Agent':browserName, Origin:base, 'X-PSina':'1',
+            ...(c.cookie && { Cookie:c.cookie }), ...(c.csrf && { 'X-CSRF':c.csrf }), ...extra
+          };
+          for (const name in headers) if (headers[name] == null) delete headers[name];
+          const response = await exchange(base + '/auth/' + action, ca, 'POST', headers, JSON.stringify(body));
+          c.setCookie = response.headers['set-cookie'] ?? [];
+          for (const line of c.setCookie) {
+            if (!line.startsWith('__Host-psina=')) continue;
+            const pair = line.split(';', 1)[0];
+            c.cookie = pair === '__Host-psina=' ? '' : pair;
+            c.csrf = '';
+          }
+          const data = parse(response.raw);
+          if (response.status === 200 && data?.csrf) c.csrf = data.csrf;
+          return {status:response.status, body:data};
+        }
+      };
+      return c;
+    }
+    try {
+      await restart();
+      return await test({db, get base() { return base; }, ca, caFile, client, bootstrap, restart, logs:() => log});
+    } finally {
+      if (stop) await stop();
+    }
+  });
+}

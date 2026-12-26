@@ -107,7 +107,7 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         )
         .route("/readyz", get(ready))
         .with_state(Arc::new(Health {
-            db,
+            db: db.clone(),
             probes: Semaphore::new(4),
         }));
     let listener = TcpListener::bind(cfg.listen).map_err(|_| "bind_failed")?;
@@ -115,6 +115,19 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         .set_nonblocking(true)
         .map_err(|_| "listener_failed")?;
     let addr = listener.local_addr().map_err(|_| "listener_failed")?;
+    let app = if let Some(path) = cfg.factor_key_file {
+        let key = local_file(&path, true)?
+            .try_into()
+            .map_err(|_| "factor_key_invalid")?;
+        let host = if addr.port() == 443 {
+            cfg.server_name
+        } else {
+            format!("{}:{}", cfg.server_name, addr.port())
+        };
+        app.merge(crate::auth::routes(db, key, host))
+    } else {
+        app
+    };
     let handle = axum_server::Handle::new();
     let server = axum_server::from_tcp_rustls(listener, tls)
         .map_err(|_| "listener_failed")?
@@ -126,7 +139,7 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
     });
     println!("{}", serde_json::json!({"listening":addr}));
     server
-        .serve(app.into_make_service())
+        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .map_err(|_| "serve_failed")
 }

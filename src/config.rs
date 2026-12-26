@@ -17,6 +17,7 @@ pub struct Database {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
+    pub factor_key_file: Option<PathBuf>,
     pub listen: SocketAddr,
     pub server_name: String,
     pub certificate_file: PathBuf,

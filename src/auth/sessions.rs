@@ -1,0 +1,192 @@
+use super::*;
+
+pub(super) async fn issue(
+    tx: &Transaction<'_>,
+    r: &Request,
+    id: &str,
+    epoch: i64,
+) -> Result<Reply> {
+    let secret = token()?;
+    let csrf = token()?;
+    let browser: String = r.header("user-agent").chars().take(180).collect();
+    if let Some(old) = r.cookie() {
+        tx.execute(
+            "DELETE FROM psina.sessions WHERE verifier=$1",
+            &[&digest(old)],
+        )
+        .await?;
+    }
+    tx.execute(
+        "DELETE FROM psina.sessions WHERE principal_id=$1 AND
+        (epoch<>$2 OR created<=now()-interval '8 hours' OR seen<=now()-interval '30 minutes')",
+        &[&id, &epoch],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO psina.sessions(verifier,csrf,principal_id,epoch,browser,source)
+        VALUES($1,$2,$3,$4,$5,$6)",
+        &[
+            &digest(&secret),
+            &digest(&csrf),
+            &id,
+            &epoch,
+            &browser,
+            &r.peer,
+        ],
+    )
+    .await?;
+    Ok(Reply(json!({"csrf":csrf}), Some(secret)))
+}
+async fn devices(tx: &Transaction<'_>, id: &str, login: &str, sid: &str) -> Result<Value> {
+    let owner: bool = tx
+        .query_one("SELECT psina.is_owner($1)", &[&id])
+        .await?
+        .get(0);
+    let list=tx.query("SELECT id::text,browser,source,created::text,seen::text FROM psina.sessions
+        WHERE principal_id=$1 AND epoch=psina.live_epoch($1)
+        AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
+        ORDER BY seen DESC",&[&id]).await?.iter().map(|row|{
+            let device:&str=row.get(0);
+            json!({"id":device,"browser":row.get::<_,&str>(1),"source":row.get::<_,&str>(2),
+                "created":row.get::<_,&str>(3),"last":row.get::<_,&str>(4),"current":device==sid})
+        }).collect::<Vec<_>>();
+    Ok(json!({"login":login,"owner":owner,"devices":list}))
+}
+async fn revoke_all(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    tx.query_one("SELECT psina.bump_epoch($1)", &[&id])
+        .await?
+        .get::<_, Option<i64>>(0)
+        .ok_or(Denied)?;
+    tx.execute("DELETE FROM psina.sessions WHERE principal_id=$1", &[&id])
+        .await?;
+    Ok(())
+}
+impl Service {
+    pub(super) async fn authenticated(
+        &self,
+        db: &mut Client,
+        r: &Request,
+        action: &str,
+    ) -> Result<Reply> {
+        let cookie = digest(r.cookie().ok_or(Denied)?);
+        let csrf = digest(r.header("x-csrf"));
+        let account = db
+            .query_one(
+                "SELECT a.login,a.principal_id FROM psina.local_accounts a
+            JOIN psina.sessions s USING(principal_id) WHERE s.verifier=$1 AND s.csrf=$2",
+                &[&cookie, &csrf],
+            )
+            .await?;
+        let login: &str = account.get(0);
+        let id: &str = account.get(1);
+        let limited = matches!(action, "reauth" | "password" | "rotate");
+        if limited {
+            reserve(db, login, r).await?;
+        }
+        let tx = db.transaction().await?;
+        // Serialize account changes before touching individual devices.
+        let row = tx
+            .query_one(
+                "SELECT password_hash FROM psina.local_accounts WHERE principal_id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .await?;
+        let session=tx.query_one("UPDATE psina.sessions SET seen=clock_timestamp()
+            WHERE verifier=$1 AND csrf=$2 AND principal_id=$3 AND epoch=psina.live_epoch($3)
+            AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
+            RETURNING id::text,mfa>clock_timestamp()-interval '5 minutes'",&[&cookie,&csrf,&id]).await?;
+        let sid: &str = session.get(0);
+        if !matches!(
+            action,
+            "sessions" | "logout" | "revoke" | "logout-all" | "reauth"
+        ) {
+            require(session.get(1))?;
+        }
+        let mut reply = Reply(json!({"ok":true}), None);
+        match action {
+            "sessions" => reply.0 = devices(&tx, id, login, sid).await?,
+            "logout" | "revoke" => {
+                let target = if action == "logout" {
+                    sid
+                } else {
+                    r.field("id")?
+                };
+                require(
+                    tx.execute(
+                        "DELETE FROM psina.sessions WHERE id::text=$1 AND principal_id=$2",
+                        &[&target, &id],
+                    )
+                    .await?
+                        == 1,
+                )?;
+                if target == sid {
+                    reply.1 = Some(String::new())
+                }
+            }
+            "logout-all" => {
+                revoke_all(&tx, id).await?;
+                reply.1 = Some(String::new())
+            }
+            "reauth" => {
+                self.consume(&tx, id, r.field("code")?, false).await?;
+                tx.execute(
+                    "UPDATE psina.sessions SET mfa=clock_timestamp() WHERE id::text=$1",
+                    &[&sid],
+                )
+                .await?;
+            }
+            "password" | "rotate" => {
+                password::verify(r.field("password")?.into(), Some(row.get(0))).await?;
+                if action == "password" {
+                    let phc = password::hash(r.field("new_password")?.into()).await?;
+                    tx.execute(
+                        "UPDATE psina.local_accounts SET password_hash=$2 WHERE principal_id=$1",
+                        &[&id, &phc],
+                    )
+                    .await?;
+                } else {
+                    require(r.field("login")? == login && r.field("token")? == r.header("x-csrf"))?;
+                    let (seed, step) = self.confirm_seed(r)?;
+                    reply.0 = json!({"codes":self.replace_factor(&tx,id,seed,step).await?});
+                }
+                revoke_all(&tx, id).await?;
+                reply.1 = Some(String::new());
+            }
+            "codes" => reply.0 = json!({"codes":factor::reissue(&tx,id).await?}),
+            "invite" | "approve" => {
+                let ticket = token()?;
+                let sql = if action == "invite" {
+                    "SELECT psina.invite($1,$2,$3)"
+                } else {
+                    "SELECT psina.approve_reset($1,$2,$3)"
+                };
+                require(
+                    tx.query_one(sql, &[&id, &r.field("login")?, &digest(&ticket)])
+                        .await?
+                        .get(0),
+                )?;
+                reply.0 = json!({"token":ticket});
+            }
+            "cancel" | "confirm" => {
+                let sql = if action == "cancel" {
+                    "SELECT psina.cancel_invite($1,$2)"
+                } else {
+                    "SELECT psina.confirm_account($1,$2)"
+                };
+                require(tx.query_one(sql, &[&id, &r.field("login")?]).await?.get(0))?;
+            }
+            _ => return Err(Denied),
+        }
+        if limited {
+            success(&tx, login, r).await?
+        }
+        if !matches!(
+            action,
+            "sessions" | "invite" | "approve" | "cancel" | "confirm" | "codes"
+        ) {
+            event(&tx, id, action).await?
+        }
+        tx.commit().await?;
+        Ok(reply)
+    }
+}

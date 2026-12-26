@@ -1,5 +1,7 @@
+mod auth;
 mod config;
 mod database;
+mod password;
 mod server;
 
 use std::{path::Path, process::ExitCode};
@@ -19,6 +21,30 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, path, studio, login] if mode == "bootstrap" => {
+            let config: config::Database = config::read(Path::new(path))?;
+            auth::bootstrap(
+                config.connect_as("psina_migrator")?,
+                studio.to_str().ok_or("invalid_studio")?,
+                login.to_str().ok_or("invalid_login")?,
+            )
+            .await
+        }
+        [mode, path] if mode == "emergency-setup" => {
+            let config: config::Database = config::read(Path::new(path))?;
+            auth::recovery::console(config.connect_as("psina_migrator")?, None).await
+        }
+        [mode, path, login, reason] if mode == "identify" => {
+            let config: config::Database = config::read(Path::new(path))?;
+            auth::recovery::console(
+                config.connect_as("psina_migrator")?,
+                Some((
+                    login.to_str().ok_or("invalid_login")?,
+                    reason.to_str().ok_or("invalid_reason")?,
+                )),
+            )
+            .await
+        }
         [mode, path] if mode == "migrate" => {
             let config: config::Database = config::read(Path::new(path))?;
             database::migrate(config.connect_as("psina_migrator")?).await
@@ -30,6 +56,8 @@ async fn run() -> Result<(), &'static str> {
             let config = config::read(Path::new(path))?;
             server::serve(config, !tail.is_empty()).await
         }
-        _ => Err("usage: psina migrate DB.json | psina serve SERVER.json [--supervised]"),
+        _ => Err(
+            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised]",
+        ),
     }
 }

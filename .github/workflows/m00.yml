@@ -91,3 +91,23 @@ jobs:
           cargo build --frozen --quiet --bin psina --example lab-cert
           node scripts/test-server.mjs
           git diff --exit-code
+      - name: M02 activation, passwords, rate limits and recovery invariants
+        run: |
+          node scripts/test-auth-sql.mjs
+          node scripts/test-accounts.mjs
+          node scripts/test-reset-sql.mjs
+      - name: A02 offline recovery, one-time codes, CSRF and session expiry
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo unshare --net bash -ec '
+              ip link set lo up
+              ip -brief address
+              exec runuser -u "$1" -- "$2" scripts/test-recovery.mjs
+            ' bash "$(id -un)" "$(command -v node)"
+          else
+            node scripts/test-recovery.mjs
+          fi
+      - name: A02 browser sessions and individual revocation
+        run: |
+          node scripts/test-browsers.mjs
+          git diff --exit-code
