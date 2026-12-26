@@ -1,0 +1,219 @@
+// M10 test harness. Only the PSina side of the integration lives here.
+// Lode owns its legacy login, principal ID, depot mapping, ACL and actual writes.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {Adapter,createTransport} from '../examples/adapter/client.mjs';
+import {createSigner} from '../examples/adapter/proof.mjs';
+import {createClient} from '../examples/oidc/client.mjs';
+import {access} from './access-lab.mjs';
+import {exchange,withAccounts} from './account-lab.mjs';
+import {enroll} from './external-setup.mjs';
+import {peer} from './mtls.mjs';
+
+const defaults = [
+  {object_type:'path',object_id:'assets',operation:'path.read'},
+  {object_type:'revision',object_id:'rev2',operation:'revision.read'},
+  {object_type:'revision',object_id:'rev2',operation:'shelf.propose'},
+];
+const same = (a,b) => b && a.object_type === b.object_type &&
+  a.object_id === b.object_id && a.operation === b.operation;
+
+async function post(who,endpoint,body) {
+  const result = await who.client.post(endpoint,body);
+  assert.equal(result.status,200,endpoint + ' / ' + body.action);
+  return result.body;
+}
+
+// A fresh key is proved over the installation's authenticated mTLS channel.
+// Never use the human's access token for a machine operation.
+async function delegate(site,artist,target,params,{max_uses=1,seconds=900}) {
+  const command = (action,body) => post(artist,'machine',{action,...body});
+  const signer = createSigner();
+  const {executor_id,version,challenge} = await command('register',{
+    kind:'agent',owner:artist.id,public_key:signer.public_key,
+  });
+  const ref = {executor_id,version};
+  const {installation,project,send} = site;
+  const proof = signer.sign({action:'prove-key',installation,...ref,challenge});
+  assert.equal((await send({action:'machine',proof})).ok,true);
+  const scope = {...target,params,installation,project_id:project};
+  const {job_id,grants:[grant]} = await command('issue',{...ref,
+    targets:[{...scope,seconds,max_uses}],confirm:true,idempotency_key:randomUUID()});
+  const {grant_id,generation} = grant;
+  const authority = structuredClone({...scope,...ref,grant_id,generation});
+  return {
+    ...ref,grant,job_id,
+    proof(request_id=randomUUID(),action='reserve') {
+      assert.ok(action==='reserve' || action==='continue');
+      return signer.sign({...authority,action,request_id});
+    },
+    status:() => command('status',{grant_id}),
+    revoke:() => command('revoke',{grant_id,generation}),
+  };
+}
+
+export function withLode(test) {
+  return withAccounts(async lab => {
+    const {db,base:issuer,ca} = lab;
+    const owner = await enroll(lab,null,'owner');
+    const artist = await enroll(lab,owner,'artist');
+    const product = await enroll(lab,owner,'product');
+    const subject = artist.id, project = 'tide';
+    const created = await db.app.query('SELECT psina.create_project($1,$2,$3) AS ok',
+      [owner.id,project,'Tide']);
+    assert.equal(created.rows[0].ok,true);
+    const clients = [];
+    const sites = [];
+    const matrix = () => access(owner,'matrix',{project,subject});
+    const tls = file => readFileSync(join(db.root,'tls',file+'.pem'));
+
+    async function connect({
+      name='a',installation='lode-sq',local_id='10',local_project='1',targets=defaults,
+      redirectUri='https://127.0.0.1:8443/callback',
+      logoutUri=new URL('/backchannel',redirectUri).href,prove,
+    }={}) {
+      assert.equal(typeof local_id,'string','Preserve the exact text of the Lode principal ID');
+      const {fingerprint} = peer(lab,name);
+      targets = targets.map(({object_type,object_id,operation}) => ({object_type,object_id,operation}));
+      const send = createTransport({origin:lab.adapterBase,installation,ca,
+        cert:tls(name+'-cert'),key:tls(name+'-key')});
+      const admin = (action,body={},actor=owner) => post(actor,'adapter',{action,installation,...body});
+      await admin('register',{product:'lode',fingerprint,owner:product.id,
+        adapter_version:'1.0',contract_version:1,capability_version:1});
+      await admin('map',{project,local_project,
+        targets:targets.map(t => ({...t,local_role:t.operation}))});
+
+      const {id,challenge} = await admin('begin-link',{},artist);
+      // The product must perform a fresh local login after the challenge.
+      // Omitting prove is reserved for isolated PSina-side tests.
+      const actual = prove ? await prove() : local_id;
+      assert.ok(actual===local_id,'Lode authentication returned another principal');
+      assert.equal((await send({action:'prove',id,challenge,local_id:actual,method:'interactive'})).ok,true);
+      const report = await admin('report',{id},artist);
+      assert.equal(report.status,'proven');
+      assert.equal(report.local_id,local_id);
+      await admin('consent',{id,local_id,accept:true},artist);
+      const linked = await send({action:'activate',id,local_id,receipt_id:randomUUID()});
+      assert.ok(linked.ok && linked.local_id===local_id && linked.link_id);
+
+      const {client_id:clientId,client_secret:clientSecret} = lab.command('oidc-client','web',redirectUri,logoutUri);
+      await admin('bind-client',{client_id:clientId});
+      const rp = await createClient({issuer,clientId,clientSecret,redirectUri,ca});
+      // Non-interactive browser equivalent for the test only. Follow no redirects
+      // and never forward the PSina session cookie to the product or another origin.
+      async function authorize(url,who=artist) {
+        const input = new URL(url);
+        assert.ok(input.origin===issuer && input.pathname==='/oidc/authorize' &&
+          input.searchParams.get('client_id')===clientId &&
+          input.searchParams.get('redirect_uri')===redirectUri && !input.username && !input.password);
+        const response = await exchange(input,ca,'GET',{Cookie:who.client.cookie});
+        assert.ok([302,303].includes(response.status) &&
+          response.headers.location?.startsWith(redirectUri+'?'),'PSina authorization failed');
+        return response.headers.location;
+      }
+      async function login(who=artist) {
+        const attempt = await rp.start();
+        const result = await rp.finish(attempt,await authorize(attempt.url,who));
+        const info = await rp.userinfo(result.accessToken);
+        assert.ok(result.claims.iss===issuer && result.claims.sub===who.id && info.sub===who.id);
+        return {...result,subject:info.sub};
+      }
+
+      const client = new Adapter({file:join(db.root,'lode-'+name+'.sqlite'),installation,
+        users:[local_id],post:send,verifyRecovery:async proof => proof==='lab-recovery',
+        accepts:row => row.local_project===local_project && targets.some(t => same(t,row)),
+        authorize:row => row.local_id===local_id && row.principal_id===subject && row.project_id===project});
+      clients.push(client);
+      const status = () => admin('status');
+      async function sync() {
+        await client.sync();
+        const state = await client.sync();
+        assert.equal((await status()).waiting,false);
+        return state;
+      }
+      async function setMode(mode) {
+        await sync();
+        const {inventory_id} = await client.inventory('lab-recovery');
+        await admin('mode',{inventory_id,mode,pilot:mode==='pilot'?[local_id]:[],confirm:true});
+        assert.equal((await sync()).mode,mode);
+      }
+      await setMode('pilot');
+      await setMode('managed');
+
+      // One profile per target makes revoking one operation unambiguous.
+      const issued = new Map();
+      function known(target) {
+        const found = targets.find(t => same(t,target));
+        assert.ok(found,'Unmapped test target');
+        return found;
+      }
+      async function grant(selected=targets) {
+        const requests = [];
+        for (const t of Array.isArray(selected) ? selected : [selected]) {
+          const target = known(t);
+          assert.ok(!issued.has(target),'Duplicate test assignment');
+          const profile = randomUUID();
+          const rules = [{...target,product:'lode',installation_id:installation,days:2}];
+          const {version} = await access(owner,'publish',{project,profile,expected:0,rules});
+          const expires = new Date(Date.now()+86400000).toISOString();
+          const batch = await access(owner,'draft',{project,profile,version,subject,teams:[],expires});
+          assert.equal(batch.requests.length,1);
+          let [row] = batch.requests;
+          for (const [actor,action] of [[owner,'submit'],[owner,'lead'],[product,'owner']]) {
+            row = await access(actor,action,{id:row.id,expected:row.version});
+          }
+          issued.set(target,row.id);
+          requests.push(row.id);
+        }
+        await sync();
+        const applied = (await matrix()).requests.filter(r => requests.includes(r.id));
+        assert.equal(applied.length,requests.length);
+        assert.ok(applied.every(r => r.status==='confirmed'));
+        return applied;
+      }
+      async function revoke(t) {
+        const target = known(t), id = issued.get(target);
+        const row = (await matrix()).requests.find(r => r.id===id);
+        assert.ok(row && row.installation_id===installation && row.status==='confirmed');
+        await access(owner,'revoke',{id,expected:row.version});
+        await sync();
+        issued.delete(target);
+        assert.ok(!(await matrix()).rights.some(r => r.request_id===id));
+      }
+      async function exclude() {
+        await access(owner,'exclude',{project,subject});
+        // Exclusion is project-wide. A targeted revoke above only changes one site.
+        for (const other of sites) {
+          await other.sync();
+          other.issued.clear();
+        }
+      }
+      // Always ask the current PSina server. Product ACLs are a separate
+      // prerequisite and must still be checked in Lode on every action.
+      async function check(accessToken,target=targets[0]) {
+        if (typeof accessToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(accessToken)) return false;
+        const state = client.state();
+        if (state.reconcile || state.pendingAck || !targets.some(t => same(t,target))) return false;
+        const {sequence,generation} = state;
+        const {object_type,object_id,operation} = target;
+        const result = await send({action:'check',access_token:accessToken,principal_id:subject,
+          project_id:project,local_id,object_type,object_id,operation,sequence,generation});
+        return result.allowed===true && result.sequence===sequence && result.generation===generation;
+      }
+      const site = {issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,client,
+        installation,subject,project,local_id,local_project,targets,link_id:linked.link_id,
+        check,status,sync,setMode,grant,revoke,exclude,
+        agent:(target,params={},options={}) => delegate(site,artist,known(target),params,options)};
+      sites.push({sync,issued});
+      return site;
+    }
+
+    try {
+      return await test({lab,db,owner,artist,product,subject,project,connect,matrix});
+    } finally {
+      for (const client of clients) client.close();
+    }
+  },{adapters:true,oidc:true});
+}

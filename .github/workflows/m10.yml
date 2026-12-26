@@ -1,0 +1,68 @@
+name: PSina Lode integration
+on:
+  push:
+    branches: [main, 'm10/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lode:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Lode
+          ref: 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the exact product source
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          git -C product rev-parse HEAD
+          git -C product apply --index ../adapters/lode/core.patch
+          tree=$(git -C product write-tree)
+          core=$(git -C product rev-parse "$tree:lode")
+          echo "Lode core tree $core"
+          test "$core" = 740450a44f384478424ce4ad87475101508f4b8a
+          sha256sum adapters/lode/*.patch
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --quiet --bin psina --example lab-cert
+      - name: Lode format, Clippy and build
+        working-directory: product/lode
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets --quiet -- -D warnings
+          cargo build --quiet --locked --bin lode --bin loded
+          target/debug/lode --version
+          sha256sum target/debug/lode{,d}${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: T102 core 9 to 10 on both backends and cross-store copy
+        run: LODE_SOURCE=product/lode node scripts/test-lode-migration.mjs
+      - name: T102 to T104 two servers, actual OIDC, CLI, ACL, shelf, revoke and rollback
+        run: LODE_BIN=product/lode/target/debug node scripts/test-lode.mjs
+      - name: Lode workspace regression
+        working-directory: product/lode
+        run: cargo test --locked --workspace --quiet

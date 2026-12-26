@@ -1,0 +1,2930 @@
+diff --git a/lode/Cargo.lock b/lode/Cargo.lock
+index e7fbdf9ef173ad62f6bbcc6909610aaa46d76da2..a105bd06d2d59b6dd1c085ccfc02b91d62409c61 100644
+--- a/lode/Cargo.lock
++++ b/lode/Cargo.lock
+@@ -1709,6 +1709,7 @@ dependencies = [
+  "tokio",
+  "tower",
+  "tracing",
++ "uuid",
+ ]
+ 
+ [[package]]
+diff --git a/lode/crates/lode-meta/migrations/core/0010_psina.postgres.sql b/lode/crates/lode-meta/migrations/core/0010_psina.postgres.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4c0f7d69bb03a6004fa6d4acb6b5089a5357705
+--- /dev/null
++++ b/lode/crates/lode-meta/migrations/core/0010_psina.postgres.sql
+@@ -0,0 +1,37 @@
++-- One installation per Lode database. Never reinterpret the existing SSO column.
++CREATE TABLE psina_state (
++    id           BIGINT PRIMARY KEY CHECK (id = 1),
++    installation TEXT COLLATE "C" UNIQUE CHECK (installation <> ''),
++    mode         TEXT COLLATE "C" NOT NULL CHECK (mode IN ('standalone', 'pilot', 'managed')),
++    CHECK (mode = 'standalone' OR installation IS NOT NULL)
++);
++INSERT INTO psina_state (id, mode) VALUES (1, 'standalone');
++
++CREATE TABLE psina_link (
++    principal_id BIGINT PRIMARY KEY REFERENCES principal (id),
++    installation TEXT COLLATE "C" NOT NULL REFERENCES psina_state (installation),
++    subject      TEXT COLLATE "C" NOT NULL CHECK (subject <> ''),
++    UNIQUE (installation, subject)
++);
++
++CREATE TABLE psina_pilot (
++    principal_id BIGINT PRIMARY KEY REFERENCES psina_link (principal_id)
++);
++
++-- A token may only be marked for its own principal. Deleting the token must
++-- always discard its origin, including when SQLite reuses the integer id.
++CREATE UNIQUE INDEX token_id_principal ON token (id, principal_id);
++CREATE TABLE psina_token (
++    token_id     BIGINT PRIMARY KEY,
++    principal_id BIGINT NOT NULL REFERENCES psina_link (principal_id),
++    session_id   TEXT COLLATE "C" NOT NULL CHECK (session_id <> ''),
++    FOREIGN KEY (token_id, principal_id) REFERENCES token (id, principal_id) ON DELETE CASCADE
++);
++CREATE INDEX psina_token_session ON psina_token (session_id);
++
++-- A logout may arrive before the first exchange for that session commits.
++CREATE TABLE psina_revoked_session (
++    installation TEXT COLLATE "C" NOT NULL REFERENCES psina_state (installation),
++    session_id   TEXT COLLATE "C" NOT NULL CHECK (session_id <> ''),
++    PRIMARY KEY (installation, session_id)
++);
+diff --git a/lode/crates/lode-meta/migrations/core/0010_psina.sql b/lode/crates/lode-meta/migrations/core/0010_psina.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..bdebfdf9bcb8fabac006790f7b5697182074998b
+--- /dev/null
++++ b/lode/crates/lode-meta/migrations/core/0010_psina.sql
+@@ -0,0 +1,37 @@
++-- One installation per Lode database. Never reinterpret the existing SSO column.
++CREATE TABLE psina_state (
++    id           INTEGER PRIMARY KEY CHECK (id = 1),
++    installation TEXT COLLATE BINARY UNIQUE CHECK (installation <> ''),
++    mode         TEXT COLLATE BINARY NOT NULL CHECK (mode IN ('standalone', 'pilot', 'managed')),
++    CHECK (mode = 'standalone' OR installation IS NOT NULL)
++);
++INSERT INTO psina_state (id, mode) VALUES (1, 'standalone');
++
++CREATE TABLE psina_link (
++    principal_id INTEGER PRIMARY KEY REFERENCES principal (id),
++    installation TEXT COLLATE BINARY NOT NULL REFERENCES psina_state (installation),
++    subject      TEXT COLLATE BINARY NOT NULL CHECK (subject <> ''),
++    UNIQUE (installation, subject)
++);
++
++CREATE TABLE psina_pilot (
++    principal_id INTEGER PRIMARY KEY REFERENCES psina_link (principal_id)
++);
++
++-- A token may only be marked for its own principal. Deleting the token must
++-- always discard its origin, including when SQLite reuses the integer id.
++CREATE UNIQUE INDEX token_id_principal ON token (id, principal_id);
++CREATE TABLE psina_token (
++    token_id     INTEGER PRIMARY KEY,
++    principal_id INTEGER NOT NULL REFERENCES psina_link (principal_id),
++    session_id   TEXT COLLATE BINARY NOT NULL CHECK (session_id <> ''),
++    FOREIGN KEY (token_id, principal_id) REFERENCES token (id, principal_id) ON DELETE CASCADE
++);
++CREATE INDEX psina_token_session ON psina_token (session_id);
++
++-- A logout may arrive before the first exchange for that session commits.
++CREATE TABLE psina_revoked_session (
++    installation TEXT COLLATE BINARY NOT NULL REFERENCES psina_state (installation),
++    session_id   TEXT COLLATE BINARY NOT NULL CHECK (session_id <> ''),
++    PRIMARY KEY (installation, session_id)
++);
+diff --git a/lode/crates/lode-meta/src/copy.rs b/lode/crates/lode-meta/src/copy.rs
+index 4d571d8027f5905027f0354297fcbdb0cbeefec8..7ca1af504750846248eb75185515d1e7d9e14a92 100644
+--- a/lode/crates/lode-meta/src/copy.rs
++++ b/lode/crates/lode-meta/src/copy.rs
+@@ -10,6 +10,11 @@ const CORE_ORDER: &[&str] = &[
+     "grp",
+     "grp_member",
+     "token",
++    "psina_state",
++    "psina_link",
++    "psina_pilot",
++    "psina_token",
++    "psina_revoked_session",
+     "acl",
+     "branch",
+     "revision",
+diff --git a/lode/crates/lode-meta/src/lib.rs b/lode/crates/lode-meta/src/lib.rs
+index 00daa9cafdf899d5a449a0597e3a3e6fd1ae729f..8814849966eced633c0445db26b371845d6cea8d 100644
+--- a/lode/crates/lode-meta/src/lib.rs
++++ b/lode/crates/lode-meta/src/lib.rs
+@@ -12,6 +12,7 @@ mod error;
+ mod lock;
+ mod migrate;
+ mod pg;
++mod psina;
+ mod queries;
+ mod rows;
+ mod sql;
+@@ -29,6 +30,7 @@ pub use copy::CopyReport;
+ pub use error::{MetaError, Result};
+ pub use lock::{LockAttempt, ServerLock};
+ pub use migrate::{schema_version, Migration, MigrationSet, CORE_MIGRATIONS};
++pub use psina::{PsinaLink, PsinaMode, PsinaToken};
+ pub use queries::{in_chain, Reads};
+ pub use rows::*;
+ pub use sql::{to_postgres_params, Cell, Dialect, FromCell, Row, Sql, Val};
+diff --git a/lode/crates/lode-meta/src/migrate.rs b/lode/crates/lode-meta/src/migrate.rs
+index 12527a1ea52199e18cd9bf7d7cd293f40c975abd..b0419e54f33820cc2af4f684a0095c2a3ca2681b 100644
+--- a/lode/crates/lode-meta/src/migrate.rs
++++ b/lode/crates/lode-meta/src/migrate.rs
+@@ -92,6 +92,12 @@ pub const CORE_MIGRATIONS: MigrationSet = MigrationSet {
+             sql: include_str!("../migrations/core/0009_password_change.sql"),
+             postgres: include_str!("../migrations/core/0009_password_change.postgres.sql"),
+         },
++        Migration {
++            version: 10,
++            name: "psina",
++            sql: include_str!("../migrations/core/0010_psina.sql"),
++            postgres: include_str!("../migrations/core/0010_psina.postgres.sql"),
++        },
+     ],
+ };
+ 
+diff --git a/lode/crates/lode-meta/src/psina.rs b/lode/crates/lode-meta/src/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a51facb4f697663c130fa026ec1f0c1151101ed
+--- /dev/null
++++ b/lode/crates/lode-meta/src/psina.rs
+@@ -0,0 +1,219 @@
++//! Explicit PSina identities. Changing the login policy never changes a Lode principal.
++
++use std::collections::BTreeSet;
++
++use crate::error::unique;
++use crate::{vals, MetaError, PrincipalId, PrincipalKind, Reads, Result, TokenId, WriteTx};
++
++#[cfg(test)]
++mod tests;
++
++/// Authentication policy for the whole database.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PsinaMode {
++    /// Existing Lode authentication, including optional SSO.
++    Standalone,
++    /// Only the specified users and their agents require PSina.
++    Pilot,
++    /// No principal can use a legacy token, including unlinked principals.
++    Managed,
++}
++
++impl PsinaMode {
++    /// Stable spelling used in the database.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Standalone => "standalone",
++            Self::Pilot => "pilot",
++            Self::Managed => "managed",
++        }
++    }
++}
++
++/// A permanent one-to-one binding to an existing Lode user.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct PsinaLink {
++    /// Installation id, compared exactly.
++    pub installation: String,
++    /// Opaque subject, independent of login name and SSO identity.
++    pub subject: String,
++    /// Original user id for authorship and authorization.
++    pub principal_id: PrincipalId,
++}
++
++/// Origin of a Lode token issued by a PSina exchange.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct PsinaToken {
++    /// Installation of the linked user.
++    pub installation: String,
++    /// Exact linked subject.
++    pub subject: String,
++    /// Session that authorized the exchange.
++    pub session_id: String,
++}
++
++fn validate_id(value: &str) -> Result<()> {
++    if !(1..=255).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_graphic()) {
++        return Err(MetaError::BadValue("invalid PSina identifier".into()));
++    }
++    Ok(())
++}
++
++impl WriteTx<'_> {
++    /// Serialize policy changes, token exchanges and logout even across Postgres connections.
++    fn lock_psina(&self) -> Result<()> {
++        self.conn()
++            .execute("UPDATE psina_state SET mode = mode WHERE id = 1", vals![])?;
++        Ok(())
++    }
++
++    /// Binds an existing active user. Repeating the same binding is harmless.
++    /// No login, email or legacy SSO lookup is involved.
++    pub fn link_psina(
++        &self,
++        principal: PrincipalId,
++        installation: &str,
++        subject: &str,
++    ) -> Result<()> {
++        validate_id(installation)?;
++        validate_id(subject)?;
++        self.lock_psina()?;
++        self.principal(principal)?
++            .filter(|p| p.kind == PrincipalKind::User && !p.disabled && p.deleted_at.is_none())
++            .ok_or_else(|| MetaError::NotFound("active Lode user".into()))?;
++        if let Some(link) = self.psina_link(principal)? {
++            if link.installation == installation && link.subject == subject {
++                return Ok(());
++            }
++            return Err(MetaError::AlreadyExists("PSina link".into()));
++        }
++        match self.psina_installation()? {
++            Some(bound) if bound != installation => {
++                return Err(MetaError::AlreadyExists("PSina installation".into()))
++            }
++            None => {
++                self.conn().execute(
++                    "UPDATE psina_state SET installation = ?1 WHERE id = 1",
++                    vals![installation],
++                )?;
++            }
++            _ => {}
++        }
++        self.conn()
++            .execute(
++                "INSERT INTO psina_link (principal_id, installation, subject) VALUES (?1, ?2, ?3)",
++                vals![principal.0, installation, subject],
++            )
++            .map_err(unique("PSina subject"))?;
++        self.bump_access_epoch()
++    }
++
++    /// Sets the whole pilot roster together with the policy. Erases old credentials
++    /// on both sides of the transition, including agents owned by affected users.
++    /// No-op retries preserve current sessions.
++    pub fn set_psina_mode(&self, mode: PsinaMode, pilot: &[PrincipalId]) -> Result<()> {
++        let next: BTreeSet<_> = pilot.iter().copied().collect();
++        if (mode == PsinaMode::Pilot) == pilot.is_empty() || next.len() != pilot.len() {
++            return Err(MetaError::BadValue("invalid PSina pilot roster".into()));
++        }
++        self.lock_psina()?;
++        if mode != PsinaMode::Standalone && self.psina_installation()?.is_none() {
++            return Err(MetaError::NotFound("PSina installation".into()));
++        }
++        for &id in &next {
++            if self.psina_link(id)?.is_none() {
++                return Err(MetaError::NotFound("PSina pilot link".into()));
++            }
++        }
++        let previous = self.psina_mode()?;
++        let old: BTreeSet<_> = self
++            .conn()
++            .query("SELECT principal_id FROM psina_pilot", vals![], |r| {
++                Ok(PrincipalId(r.get(0)?))
++            })?
++            .into_iter()
++            .collect();
++        if previous == mode && old == next {
++            return Ok(());
++        }
++        if previous == PsinaMode::Managed || mode == PsinaMode::Managed {
++            self.conn().execute("DELETE FROM token", vals![])?;
++        } else {
++            for id in old.symmetric_difference(&next) {
++                self.conn().execute(
++                    "DELETE FROM token WHERE principal_id = ?1 \
++                     OR principal_id IN (SELECT id FROM principal WHERE owner_id = ?1)",
++                    vals![id.0],
++                )?;
++            }
++        }
++        self.conn().execute("DELETE FROM psina_pilot", vals![])?;
++        for id in next {
++            self.conn().execute(
++                "INSERT INTO psina_pilot (principal_id) VALUES (?1)",
++                vals![id.0],
++            )?;
++        }
++        self.conn().execute(
++            "UPDATE psina_state SET mode = ?1 WHERE id = 1",
++            vals![mode.as_str()],
++        )?;
++        self.bump_access_epoch()
++    }
++
++    /// Records a verified exchange in the same transaction as token creation.
++    /// The caller must propagate any error to roll the new token back.
++    pub fn mark_psina_token(
++        &self,
++        token: TokenId,
++        installation: &str,
++        subject: &str,
++        session_id: &str,
++    ) -> Result<()> {
++        validate_id(session_id)?;
++        self.lock_psina()?;
++        let id = self
++            .psina_principal(installation, subject)?
++            .ok_or_else(|| MetaError::NotFound("active PSina link".into()))?;
++        if !self.psina_managed(id)? {
++            return Err(MetaError::BadValue("user outside PSina policy".into()));
++        }
++        let n = self
++            .conn()
++            .execute(
++                "INSERT INTO psina_token (token_id, principal_id, session_id) \
++                 SELECT id, principal_id, ?3 FROM token WHERE id = ?1 AND principal_id = ?2 \
++                 AND NOT EXISTS (SELECT 1 FROM psina_revoked_session WHERE session_id = ?3) \
++                 AND NOT EXISTS (SELECT 1 FROM psina_token \
++                                 WHERE session_id = ?3 AND principal_id <> ?2)",
++                vals![token.0, id.0, session_id],
++            )
++            .map_err(unique("PSina token"))?;
++        if n == 0 {
++            return Err(MetaError::BadValue(
++                "invalid token or revoked PSina session".into(),
++            ));
++        }
++        Ok(())
++    }
++
++    /// Stops every exchange of this session, including delayed exchanges arriving
++    /// after logout. Other sessions of the same principal remain valid.
++    pub fn revoke_psina_session(&self, installation: &str, session_id: &str) -> Result<()> {
++        validate_id(session_id)?;
++        self.lock_psina()?;
++        if self.psina_installation()?.as_deref() != Some(installation) {
++            return Err(MetaError::NotFound("PSina installation".into()));
++        }
++        self.conn().execute(
++            "INSERT INTO psina_revoked_session (installation, session_id) \
++             VALUES (?1, ?2) ON CONFLICT DO NOTHING",
++            vals![installation, session_id],
++        )?;
++        self.conn().execute(
++            "DELETE FROM token WHERE id IN (SELECT token_id FROM psina_token WHERE session_id = ?1)",
++            vals![session_id],
++        )?;
++        Ok(())
++    }
++}
+diff --git a/lode/crates/lode-meta/src/psina/tests.rs b/lode/crates/lode-meta/src/psina/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc786b3bd52594eefdb4ca30c7448a3a5383954d
+--- /dev/null
++++ b/lode/crates/lode-meta/src/psina/tests.rs
+@@ -0,0 +1,289 @@
++//! Exercise the real 9 -> 10 upgrade with populated data on each available backend.
++
++use crate::migrate;
++use crate::pg::PgTarget;
++use crate::*;
++use std::time::Duration;
++
++const USER: PrincipalId = PrincipalId(1);
++const OTHER: PrincipalId = PrincipalId(2);
++const AGENT: PrincipalId = PrincipalId(3);
++
++fn snapshot(db: &dyn Sql) -> Result<Vec<Vec<Row>>> {
++    [
++        "principal",
++        "grp",
++        "grp_member",
++        "depot",
++        "branch",
++        "revision",
++        "acl",
++        "mod_locks_lock",
++        "mod_shelves_shelf",
++        "mod_shelves_change",
++    ]
++    .iter()
++    .map(|table| db.rows(&format!("SELECT * FROM {table} ORDER BY 1"), vals![]))
++    .collect()
++}
++
++fn seed_v9(db: &dyn Sql) -> Result<Vec<Vec<Row>>> {
++    assert_eq!(schema_version(db, "core")?, 9);
++    // Keep the module v1 row layouts in this fixture. The modules themselves
++    // depend on the server and therefore cannot be dependencies of lode-meta.
++    db.batch(
++        "CREATE TABLE mod_locks_lock (
++            depot_id BIGINT NOT NULL, branch_id BIGINT NOT NULL, path TEXT NOT NULL,
++            owner_id BIGINT NOT NULL, workspace TEXT NOT NULL, comment TEXT, created_at BIGINT NOT NULL,
++            PRIMARY KEY (depot_id, branch_id, path));
++         CREATE TABLE mod_shelves_shelf (
++            id BIGINT PRIMARY KEY, depot_id BIGINT NOT NULL, branch_id BIGINT NOT NULL,
++            base_rev BIGINT NOT NULL, owner_id BIGINT NOT NULL, description TEXT NOT NULL,
++            state TEXT NOT NULL, submitted_rev BIGINT, provenance TEXT, version BIGINT NOT NULL DEFAULT 1,
++            merged_from TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
++         CREATE TABLE mod_shelves_change (
++            shelf_id BIGINT NOT NULL, path TEXT NOT NULL, action TEXT NOT NULL, kind TEXT,
++            base_id BYTEA, new_id BYTEA, size BIGINT, flags BIGINT NOT NULL DEFAULT 0,
++            copy_from_path TEXT, copy_from_rev BIGINT, PRIMARY KEY (shelf_id, path));
++         INSERT INTO schema_version VALUES ('locks', 1), ('shelves', 1);
++         INSERT INTO principal (id, kind, name, owner_id, created_at, sso_id) VALUES
++            (1, 'user', 'artist', NULL, 1, 'prior'),
++            (2, 'user', 'reviewer', NULL, 1, 'subject'),
++            (3, 'agent', 'bot', 1, 1, NULL);
++         INSERT INTO grp VALUES (1, 'artists');
++         INSERT INTO grp_member VALUES (1, 1);
++         INSERT INTO depot (id, name, next_rev, created_at) VALUES (1, 'main', 2, 1);
++         INSERT INTO branch (id, depot_id, name, head_rev, created_rev) VALUES (1, 1, 'main', 1, 1);
++         INSERT INTO acl VALUES (1, 1, 'user', 1, '*', 'art/**', 'allow', 'write'),
++                                (2, 1, 'group', 1, '*', 'private/**', 'deny', 'read');
++         INSERT INTO mod_locks_lock VALUES (1, 1, 'art/a', 1, 'studio', NULL, 2);
++         INSERT INTO mod_shelves_shelf VALUES (1, 1, 1, 1, 1, 'work', 'open', NULL, NULL, 2, NULL, 1, 2);
++         INSERT INTO mod_shelves_change (shelf_id, path, action) VALUES (1, 'art/b', 'D');"
++    )?;
++    db.execute(
++        "INSERT INTO revision (depot_id, num, branch_id, root_tree, author_id, submitter_id, created_at, message)
++         VALUES (1, 1, 1, ?1, 1, 2, 1, 'initial')", vals![&[42_u8; 32]],
++    )?;
++    for n in 1_u8..=3 {
++        db.execute(
++            "INSERT INTO token (principal_id, name, hash, scopes, created_at)
++             VALUES (?1, 'legacy', ?2, 'read', 1)",
++            vals![n, &[n; 32]],
++        )?;
++    }
++    snapshot(db)
++}
++
++fn prepare(database: &Database) -> Result<Vec<Vec<Row>>> {
++    let v9 = MigrationSet {
++        namespace: "core",
++        migrations: &CORE_MIGRATIONS.migrations[..9],
++    };
++    match database {
++        Database::Sqlite(path) => {
++            let mut writer = open_writer(path, Duration::from_secs(2))?;
++            migrate::run(&mut writer, &v9)?;
++            seed_v9(&writer)
++        }
++        Database::Postgres(url) => {
++            let mut writer = PgTarget::parse(url)?.connect()?;
++            migrate::run_pg(&mut writer, &v9)?;
++            let tx = writer.begin_write()?;
++            let before = seed_v9(&tx)?;
++            tx.commit()?;
++            Ok(before)
++        }
++    }
++}
++
++fn exchange(tx: &WriteTx<'_>, n: u8, session: &str) -> Result<TokenId> {
++    let id = tx.create_token(USER, "exchange", &[n; 32], &[], Some(2000), 1000)?;
++    tx.mark_psina_token(id, "Lode", "Subject", session)?;
++    Ok(id)
++}
++
++fn upgrade(database: &Database) -> Result<()> {
++    let before = prepare(database)?;
++    let open = || MetaStore::open_database(database, &[], MetaConfig::default());
++    let store = open()?;
++    store.write_blocking(|tx| {
++        assert_eq!(schema_version(tx.conn(), "core")?, 10);
++        assert_eq!(schema_version(tx.conn(), "locks")?, 1);
++        assert_eq!(schema_version(tx.conn(), "shelves")?, 1);
++        assert_eq!(snapshot(tx.conn())?, before);
++        assert_eq!(tx.psina_mode()?, PsinaMode::Standalone);
++        assert_eq!(tx.psina_installation()?, None);
++        for id in [USER, OTHER, AGENT] {
++            assert_eq!(tx.tokens_of(id)?.len(), 1);
++            assert!(!tx.psina_managed(id)?);
++        }
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, None);
++        tx.link_psina(USER, "Lode", "Subject")?;
++        tx.link_psina(USER, "Lode", "Subject")?;
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, Some(USER));
++        tx.set_principal_sso(USER, Some("updated@example.test"))?;
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, Some(USER));
++        assert_eq!(
++            tx.principal_by_sso("updated@example.test")?.map(|p| p.id),
++            Some(USER)
++        );
++        tx.set_principal_sso(USER, Some("prior"))?;
++        assert_eq!(tx.psina_principal("Lode", "subject")?, None);
++        assert_eq!(tx.psina_principal("lode", "Subject")?, None);
++        assert_eq!(tx.principal_by_sso("subject")?.map(|p| p.id), Some(OTHER));
++        Ok(())
++    })?;
++    for (id, installation, subject) in [
++        (USER, "Lode", "rebound"),
++        (OTHER, "Lode", "Subject"),
++        (OTHER, "lode", "other"),
++        (OTHER, "Lode", ""),
++        (OTHER, "Lode", "two words"),
++        (AGENT, "Lode", "bot"),
++        (PrincipalId(77), "Lode", "missing"),
++    ] {
++        assert!(store
++            .write_blocking(|tx| tx.link_psina(id, installation, subject))
++            .is_err());
++    }
++    assert!(store.write_blocking(|tx| exchange(tx, 5, "a")).is_err());
++    assert!(store
++        .write_blocking(|tx| tx.set_psina_mode(PsinaMode::Pilot, &[OTHER]))
++        .is_err());
++    store.write_blocking(|tx| {
++        tx.link_psina(OTHER, "Lode", "subject")?;
++        assert_eq!(tx.psina_principal("Lode", "subject")?, Some(OTHER));
++        assert_eq!(tx.tokens_of(USER)?.len(), 1);
++        tx.set_psina_mode(PsinaMode::Pilot, &[USER])?;
++        assert!(tx.psina_managed(USER)? && tx.psina_managed(AGENT)?);
++        assert!(!tx.psina_managed(OTHER)?);
++        assert!(tx.tokens_of(USER)?.is_empty() && tx.tokens_of(AGENT)?.is_empty());
++        assert_eq!(tx.tokens_of(OTHER)?.len(), 1);
++        Ok(())
++    })?;
++    assert!(store
++        .write_blocking(|tx| {
++            let id = tx.create_token(OTHER, "wrong", &[50; 32], &[], None, 1)?;
++            tx.mark_psina_token(id, "Lode", "Subject", "a")
++        })
++        .is_err());
++    let (a, b) = store.write_blocking(|tx| Ok((exchange(tx, 5, "a")?, exchange(tx, 6, "b")?)))?;
++    drop(store);
++    let store = open()?;
++    assert!(store
++        .write_blocking(|tx| tx.revoke_psina_session("lode", "a"))
++        .is_err());
++    store.write_blocking(|tx| {
++        tx.set_psina_mode(PsinaMode::Pilot, &[USER])?;
++        assert_eq!(
++            tx.psina_token(a)?,
++            Some(PsinaToken {
++                installation: "Lode".into(),
++                subject: "Subject".into(),
++                session_id: "a".into(),
++            })
++        );
++        tx.revoke_psina_session("Lode", "a")?;
++        tx.revoke_psina_session("Lode", "a")?;
++        assert!(tx.psina_token(a)?.is_none() && tx.token_by_hash(&[5; 32])?.is_none());
++        assert!(tx.psina_token(b)?.is_some() && tx.token_by_hash(&[6; 32])?.is_some());
++        Ok(())
++    })?;
++    assert!(store.write_blocking(|tx| exchange(tx, 7, "a")).is_err());
++    assert!(store
++        .write_blocking(|tx| {
++            tx.set_psina_mode(PsinaMode::Managed, &[])?;
++            Err::<(), _>(MetaError::Setup("abort switch".into()))
++        })
++        .is_err());
++    store.write_blocking(|tx| {
++        assert_eq!(tx.psina_mode()?, PsinaMode::Pilot);
++        assert!(tx.psina_token(b)?.is_some());
++        tx.set_psina_mode(PsinaMode::Pilot, &[OTHER])?;
++        assert!(!tx.psina_managed(USER)? && tx.psina_managed(OTHER)?);
++        assert!(tx.psina_token(b)?.is_none() && tx.tokens_of(OTHER)?.is_empty());
++        tx.create_token(USER, "local", &[8; 32], &[], None, 1)?;
++        tx.set_psina_mode(PsinaMode::Managed, &[])?;
++        assert!(tx.tokens_of(USER)?.is_empty());
++        let id = exchange(tx, 9, "c")?;
++        let wrong = tx.create_token(OTHER, "another", &[51; 32], &[], None, 1)?;
++        assert!(tx.mark_psina_token(wrong, "Lode", "subject", "c").is_err());
++        tx.delete_token(wrong)?;
++        tx.set_psina_mode(PsinaMode::Standalone, &[])?;
++        assert!(tx.psina_token(id)?.is_none());
++        let local = tx.create_token(USER, "local", &[10; 32], &[], None, 1)?;
++        assert!(tx.psina_token(local)?.is_none());
++        assert_eq!(snapshot(tx.conn())?, before);
++        Ok(())
++    })?;
++    drop(store);
++    open()?.write_blocking(|tx| {
++        assert_eq!(tx.psina_mode()?, PsinaMode::Standalone);
++        assert_eq!(snapshot(tx.conn())?, before);
++        for n in 1..=9 {
++            assert!(tx.token_by_hash(&[n; 32])?.is_none());
++        }
++        assert!(tx.token_by_hash(&[10; 32])?.is_some());
++        tx.set_principal_disabled(USER, true)?;
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, None);
++        tx.set_principal_disabled(USER, false)?;
++        tx.delete_principal(USER, 3000)?;
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, None);
++        assert!(tx.psina_link(USER)?.is_some());
++        Ok(())
++    })
++}
++
++#[test]
++fn psina_upgrade_sqlite() -> Result<()> {
++    let dir = tempfile::tempdir().map_err(|e| MetaError::Setup(e.to_string()))?;
++    upgrade(&Database::Sqlite(dir.path().join("meta.db")))
++}
++
++#[test]
++fn psina_upgrade_postgres() -> Result<()> {
++    let Some(url) = test_postgres_url() else {
++        return Ok(());
++    };
++    upgrade(&Database::Postgres(url?))
++}
++
++#[test]
++fn psina_policy_and_sessions_copy_to_postgres() -> Result<()> {
++    let Some(url) = test_postgres_url() else {
++        return Ok(());
++    };
++    let dir = tempfile::tempdir().map_err(|e| MetaError::Setup(e.to_string()))?;
++    let src = MetaStore::open(dir.path().join("meta.db"), &[], MetaConfig::default())?;
++    let token = src.write_blocking(|tx| {
++        let principal = tx.create_principal(
++            &NewPrincipal {
++                kind: PrincipalKind::User,
++                name: "artist".into(),
++                owner_id: None,
++                display_name: None,
++                password_hash: None,
++            },
++            1,
++        )?;
++        assert_eq!(principal, USER);
++        tx.link_psina(USER, "Lode", "Subject")?;
++        tx.set_psina_mode(PsinaMode::Pilot, &[USER])?;
++        tx.revoke_psina_session("Lode", "closed")?;
++        exchange(tx, 1, "active")
++    })?;
++    let dest = MetaStore::open_postgres(&url?, &[], MetaConfig::default())?;
++    src.copy_into(&dest)?;
++    dest.write_blocking(|tx| {
++        assert_eq!(tx.psina_mode()?, PsinaMode::Pilot);
++        assert!(tx.psina_managed(USER)?);
++        assert_eq!(tx.psina_principal("Lode", "Subject")?, Some(USER));
++        assert_eq!(
++            tx.psina_token(token)?.map(|t| t.session_id),
++            Some("active".into())
++        );
++        Ok(())
++    })?;
++    assert!(dest.write_blocking(|tx| exchange(tx, 2, "closed")).is_err());
++    Ok(())
++}
+diff --git a/lode/crates/lode-meta/src/queries.rs b/lode/crates/lode-meta/src/queries.rs
+index a338f2d274625cf54abb2c94ab60c1c8368f5d4b..256abdc82422c9c39941595236b215d21654e226 100644
+--- a/lode/crates/lode-meta/src/queries.rs
++++ b/lode/crates/lode-meta/src/queries.rs
+@@ -6,6 +6,7 @@ use crate::vals;
+ use lode_core::{DepotId, ObjectId};
+ 
+ use crate::error::unique;
++use crate::psina::{PsinaLink, PsinaMode, PsinaToken};
+ use crate::rows::*;
+ use crate::{MetaError, ReadTx, Result, WriteTx};
+ 
+@@ -189,6 +190,83 @@ pub trait Reads {
+     /// The connection the queries run on.
+     fn db(&self) -> &dyn Sql;
+ 
++    /// The one installation bound to this database, set by its first explicit link.
++    fn psina_installation(&self) -> Result<Option<String>> {
++        self.db()
++            .value("SELECT installation FROM psina_state WHERE id = 1", vals![])
++    }
++
++    /// Current authentication mode, independent of legacy single sign-on.
++    fn psina_mode(&self) -> Result<PsinaMode> {
++        let mode: String = self
++            .db()
++            .value("SELECT mode FROM psina_state WHERE id = 1", vals![])?;
++        match mode.as_str() {
++            "standalone" => Ok(PsinaMode::Standalone),
++            "pilot" => Ok(PsinaMode::Pilot),
++            "managed" => Ok(PsinaMode::Managed),
++            _ => Err(MetaError::BadValue("unknown PSina mode".into())),
++        }
++    }
++
++    /// Whether this principal requires PSina. Pilot agents follow their owners.
++    fn psina_managed(&self, id: PrincipalId) -> Result<bool> {
++        match self.psina_mode()? {
++            PsinaMode::Standalone => Ok(false),
++            PsinaMode::Managed => Ok(true),
++            PsinaMode::Pilot => {
++                let n: i64 = self.db().value(
++                    "SELECT count(*) FROM psina_pilot WHERE principal_id = ?1 \
++                     OR principal_id = (SELECT owner_id FROM principal WHERE id = ?1)",
++                    vals![id.0],
++                )?;
++                Ok(n != 0)
++            }
++        }
++    }
++
++    /// Explicit link, retained for history even when the principal is disabled or deleted.
++    fn psina_link(&self, principal: PrincipalId) -> Result<Option<PsinaLink>> {
++        self.db().query_opt(
++            "SELECT installation, subject FROM psina_link WHERE principal_id = ?1",
++            vals![principal.0],
++            |r| {
++                Ok(PsinaLink {
++                    installation: r.get(0)?,
++                    subject: r.get(1)?,
++                    principal_id: principal,
++                })
++            },
++        )
++    }
++
++    /// Only an exact link to an active user resolves. This does not check the mode.
++    fn psina_principal(&self, installation: &str, subject: &str) -> Result<Option<PrincipalId>> {
++        self.db().query_opt(
++            "SELECT p.id FROM psina_link l JOIN principal p ON p.id = l.principal_id \
++             WHERE l.installation = ?1 AND l.subject = ?2 AND p.kind = 'user' \
++             AND p.disabled = 0 AND p.deleted_at IS NULL",
++            vals![installation, subject],
++            |r| Ok(PrincipalId(r.get(0)?)),
++        )
++    }
++
++    /// Provenance of an exchanged token. Local tokens have no such row.
++    fn psina_token(&self, id: TokenId) -> Result<Option<PsinaToken>> {
++        self.db().query_opt(
++            "SELECT l.installation, l.subject, t.session_id FROM psina_token t \
++             JOIN psina_link l ON l.principal_id = t.principal_id WHERE t.token_id = ?1",
++            vals![id.0],
++            |r| {
++                Ok(PsinaToken {
++                    installation: r.get(0)?,
++                    subject: r.get(1)?,
++                    session_id: r.get(2)?,
++                })
++            },
++        )
++    }
++
+     /// A live depot by name; depots in the trash are left out.
+     fn depot_by_name(&self, name: &str) -> Result<Option<DepotRow>> {
+         self.db().query_opt(
+diff --git a/lode/crates/lode-mod-shelves/Cargo.toml b/lode/crates/lode-mod-shelves/Cargo.toml
+index 96adced2b23ff52c931503eec989bf9b4eefdffe..453d5f04fe2d8291dc23679792e4c0fdfa608969 100644
+--- a/lode/crates/lode-mod-shelves/Cargo.toml
++++ b/lode/crates/lode-mod-shelves/Cargo.toml
+@@ -25,6 +25,7 @@ serde_json.workspace = true
+ time.workspace = true
+ tokio.workspace = true
+ tracing.workspace = true
++uuid.workspace = true
+ 
+ [dev-dependencies]
+ http-body-util = "0.1"
+diff --git a/lode/crates/lode-mod-shelves/src/db.rs b/lode/crates/lode-mod-shelves/src/db.rs
+index 08fe3a6dd94a89c4c24b78174fb74c8eba97ce1a..33dea4ddbef7e4284e35aa6b43b1cf8bde5ed8ee 100644
+--- a/lode/crates/lode-mod-shelves/src/db.rs
++++ b/lode/crates/lode-mod-shelves/src/db.rs
+@@ -4,7 +4,7 @@ use lode_core::tree::FLAG_EXECUTABLE;
+ use lode_core::{Change, ChangeAction, CopyFrom, DepotId, DepotPath, EntryKind, ObjectId};
+ use lode_meta::{vals, MetaError, Migration, Millis, Result, Row, Sql};
+ 
+-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
++const INIT: Migration = Migration {
+     version: 1,
+     name: "init",
+     sql: "CREATE TABLE mod_shelves_shelf (
+@@ -65,7 +65,30 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
+               copy_from_rev  BIGINT,
+               PRIMARY KEY (shelf_id, path)
+           );",
+-}];
++};
++
++// Keep the receipt even after a shelf or depot is purged. Only the digest of
++// the approved operation survives, never the path or contents.
++const PSINA: Migration = Migration {
++    version: 2,
++    name: "psina_receipts",
++    sql: "CREATE TABLE mod_shelves_psina_receipt (
++              request_id  TEXT NOT NULL PRIMARY KEY,
++              decision_id TEXT NOT NULL UNIQUE,
++              receipt_id  TEXT NOT NULL UNIQUE,
++              binding     TEXT NOT NULL,
++              shelf_id    INTEGER
++          );",
++    postgres: "CREATE TABLE mod_shelves_psina_receipt (
++              request_id  TEXT COLLATE \"C\" NOT NULL PRIMARY KEY,
++              decision_id TEXT COLLATE \"C\" NOT NULL UNIQUE,
++              receipt_id  TEXT COLLATE \"C\" NOT NULL UNIQUE,
++              binding     TEXT COLLATE \"C\" NOT NULL,
++              shelf_id    BIGINT
++          );",
++};
++
++pub(crate) const MIGRATIONS: &[Migration] = &[INIT, PSINA];
+ 
+ /// Shelf states as stored.
+ pub(crate) const OPEN: &str = "open";
+diff --git a/lode/crates/lode-mod-shelves/src/lib.rs b/lode/crates/lode-mod-shelves/src/lib.rs
+index 8b7f6621c617ae5a0421ca1a147f11f52e5e7bfa..74867dcbae3c748219bd27dd0a140f7feee06353 100644
+--- a/lode/crates/lode-mod-shelves/src/lib.rs
++++ b/lode/crates/lode-mod-shelves/src/lib.rs
+@@ -8,6 +8,7 @@
+ 
+ mod db;
+ mod mcp;
++mod psina;
+ 
+ use std::collections::{BTreeMap, HashMap};
+ use std::sync::Arc;
+@@ -340,6 +341,21 @@ fn shelf_provenance(caller: &Caller, given: Option<Provenance>) -> Provenance {
+     p
+ }
+ 
++/// Store the proposal and its ordinary Lode event in the caller's transaction.
++fn insert_proposal(tx: &WriteTx<'_>, shelf: &NewShelf<'_>) -> Result<Loaded, MetaError> {
++    let id = db::insert_shelf(tx.conn(), shelf)?;
++    let row = db::shelf(tx.conn(), shelf.depot, id)?
++        .ok_or_else(|| MetaError::NotFound("new shelf".into()))?;
++    let loaded = Loader::new(tx).load(row, true)?;
++    tx.append_outbox(
++        Some(shelf.depot),
++        "shelf.created",
++        &event_data(&loaded, None),
++        shelf.now,
++    )?;
++    Ok(loaded)
++}
++
+ /// Creates a shelf owned by `caller` (see `POST вЂ¦/shelves`). The caller must have passed
+ /// the scope check.
+ pub async fn create_shelf(
+@@ -375,8 +391,8 @@ pub async fn create_shelf(
+         .meta()
+         .store()
+         .write(move |tx| {
+-            let id = db::insert_shelf(
+-                tx.conn(),
++            insert_proposal(
++                tx,
+                 &NewShelf {
+                     depot: depot_id,
+                     branch_id: branch.id.0,
+@@ -389,18 +405,6 @@ pub async fn create_shelf(
+                     now,
+                 },
+             )
+-            .map_err(sql_error)?;
+-            let row = db::shelf(tx.conn(), depot_id, id)
+-                .map_err(sql_error)?
+-                .ok_or_else(|| MetaError::NotFound("new shelf".into()))?;
+-            let loaded = Loader::new(tx).load(row, true)?;
+-            tx.append_outbox(
+-                Some(depot_id),
+-                "shelf.created",
+-                &event_data(&loaded, None),
+-                now,
+-            )?;
+-            Ok(loaded)
+         })
+         .await?;
+     ctx.notify_events();
+@@ -978,6 +982,8 @@ impl Module for Shelves {
+                 .route(paths::SHELVES, get(list).post(create))
+                 .route(paths::SHELF, get(show).put(replace).delete(remove))
+                 .route(paths::SHELF_SUBMIT, post(submit))
++                .route("/_psina/work", post(psina::work))
++                .route("/_psina/receipt", post(psina::receipt))
+                 .with_state(ctx),
+         )
+     }
+diff --git a/lode/crates/lode-mod-shelves/src/psina.rs b/lode/crates/lode-mod-shelves/src/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cef53c01db5dd0fa0eb0d7b820f55e27da824946
+--- /dev/null
++++ b/lode/crates/lode-mod-shelves/src/psina.rs
+@@ -0,0 +1,360 @@
++//! Exact, short-lived operations from the trusted local PSina adapter.
++
++use axum::extract::{Request, State};
++use axum::http::header;
++use axum::response::{IntoResponse, Response};
++use axum::Json;
++use base64::Engine;
++use lode_core::{blob_id, Change, ChangeAction, DepotPath, EntryKind, ErrorCode};
++use lode_meta::{vals, BranchState, MetaError, Reads, Sql};
++use lode_server::module::{ModuleCtx, PsinaPeer};
++use lode_server::{ApiError, ApiResult, Level};
++use serde::{Deserialize, Serialize};
++use serde_json::{json, Value};
++use tokio::io::AsyncReadExt;
++use uuid::Uuid;
++
++use super::{check_content, insert_proposal, json_text, shelf_provenance, NewShelf, SCOPE_SHELVE};
++
++#[derive(Deserialize, Serialize, PartialEq)]
++enum Operation {
++    #[serde(rename = "revision.read")]
++    Read,
++    #[serde(rename = "shelf.propose")]
++    Propose,
++}
++
++#[derive(Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++struct Command {
++    subject: String,
++    agent: Option<String>,
++    operation: Operation,
++    depot: String,
++    branch: String,
++    path: String,
++    revision: u64,
++    request_id: Uuid,
++    decision_id: Uuid,
++    // A revalidated retry may carry a new deadline but never a different action.
++    #[serde(skip_serializing)]
++    expires_at_ms: i64,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Ticket {
++    request_id: Uuid,
++    decision_id: Uuid,
++}
++
++fn denied() -> ApiError {
++    ApiError::new(ErrorCode::PermissionDenied, "adapter work denied")
++}
++
++// Keep the bridge's body limit and never echo rejected adapter payloads.
++async fn decode<T: serde::de::DeserializeOwned>(request: Request) -> ApiResult<T> {
++    let bytes = axum::body::to_bytes(request.into_body(), 16 * 1024)
++        .await
++        .map_err(|_| denied())?;
++    serde_json::from_slice(&bytes).map_err(|_| denied())
++}
++
++fn response(value: Value) -> Response {
++    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
++}
++
++struct Receipt {
++    id: String,
++    shelf_id: Option<i64>,
++    binding: String,
++}
++
++impl Ticket {
++    fn find(&self, db: &dyn Sql) -> lode_meta::Result<Option<Receipt>> {
++        db.query_opt(
++            "SELECT receipt_id, shelf_id, binding FROM mod_shelves_psina_receipt \
++             WHERE request_id = ?1 AND decision_id = ?2",
++            vals![self.request_id.to_string(), self.decision_id.to_string()],
++            |r| {
++                Ok(Receipt {
++                    id: r.get(0)?,
++                    shelf_id: r.get(1)?,
++                    binding: r.get(2)?,
++                })
++            },
++        )
++    }
++
++    fn used(&self, db: &dyn Sql) -> lode_meta::Result<bool> {
++        let n: i64 = db.value(
++            "SELECT count(*) FROM mod_shelves_psina_receipt \
++             WHERE request_id = ?1 OR decision_id = ?2",
++            vals![self.request_id.to_string(), self.decision_id.to_string()],
++        )?;
++        Ok(n != 0)
++    }
++
++    fn record(&self, db: &dyn Sql, receipt: &Receipt) -> lode_meta::Result<()> {
++        db.execute(
++            "INSERT INTO mod_shelves_psina_receipt \
++             (request_id, decision_id, receipt_id, binding, shelf_id) VALUES (?1, ?2, ?3, ?4, ?5)",
++            vals![
++                self.request_id.to_string(),
++                self.decision_id.to_string(),
++                &receipt.id,
++                &receipt.binding,
++                receipt.shelf_id
++            ],
++        )?;
++        Ok(())
++    }
++
++    fn response(&self, receipt: &Receipt, duplicate: bool) -> Value {
++        let mut result = json!({
++            "request_id": self.request_id,
++            "decision_id": self.decision_id,
++            "receipt_id": receipt.id,
++            "duplicate": duplicate,
++        });
++        if let Some(id) = receipt.shelf_id {
++            result["shelf_id"] = json!(id);
++        }
++        result
++    }
++}
++
++/// A lost response must be recoverable without a second effect, even after expiry.
++/// Never disclose the path or file metadata through this route.
++pub(super) async fn receipt(
++    State(ctx): State<ModuleCtx>,
++    peer: PsinaPeer,
++    request: Request,
++) -> ApiResult<Response> {
++    let ticket: Ticket = decode(request).await?;
++    ctx.meta()
++        .read(move |tx| {
++            if tx.psina_installation()?.as_deref() != Some(peer.installation()) {
++                return Ok(None);
++            }
++            Ok(ticket.find(tx.db())?.map(|row| ticket.response(&row, true)))
++        })
++        .await?
++        .map(response)
++        .ok_or_else(|| ApiError::not_found("no such receipt"))
++}
++
++pub(super) async fn work(
++    State(ctx): State<ModuleCtx>,
++    peer: PsinaPeer,
++    request: Request,
++) -> ApiResult<Response> {
++    let cmd: Command = decode(request).await?;
++    let path = DepotPath::parse(&cmd.path).map_err(|_| denied())?;
++    if path.as_str() != cmd.path
++        || cmd.revision == 0
++        || cmd.revision > i64::MAX as u64
++        || cmd.request_id.is_nil()
++        || cmd.decision_id.is_nil()
++    {
++        return Err(denied());
++    }
++    let identity = ctx
++        .psina_work(&peer, &cmd.subject, cmd.agent.as_deref(), cmd.expires_at_ms)
++        .await?;
++    let propose = cmd.operation == Operation::Propose;
++    if propose {
++        identity
++            .agent
++            .as_ref()
++            .ok_or_else(denied)?
++            .require_scope(SCOPE_SHELVE)?;
++    }
++
++    let _fence = ctx.gc_fence().read().await;
++    let depots = ctx.depots();
++    let (depot, _) = depots
++        .resolve(&identity.owner, &cmd.depot)
++        .await
++        .map_err(|_| denied())?;
++    let target = depots
++        .readable_rev(&identity.owner, depot.id, cmd.revision)
++        .await
++        .map_err(|_| denied())?;
++    if target.branch.name != cmd.branch
++        || !target.access.allows(&path, Level::Read)
++        || identity.agent.as_ref().is_some_and(|agent| {
++            !ctx.auth()
++                .depot_access(agent, depot.id)
++                .branch(&cmd.branch)
++                .allows(&path, Level::Read)
++        })
++    {
++        return Err(denied());
++    }
++    let root = target.rev.root_tree;
++    let entry = depots
++        .lookup(depot.id, &root, &path)
++        .await
++        .map_err(|_| denied())?
++        .filter(|e| e.kind == EntryKind::File)
++        .ok_or_else(denied)?;
++    if ctx.blobs().is_obliterated(depot.id, &entry.id).await? {
++        return Err(denied());
++    }
++    let object = entry.id;
++    // Bound a read to one 64 KiB portion. Never send even this portion until
++    // the transaction has checked both ACLs, the immutable tree and the lease.
++    let portion = if propose {
++        None
++    } else {
++        let blob = ctx
++            .blobs()
++            .store()
++            .get(depot.id, &object)
++            .await
++            .map_err(|_| denied())?;
++        let size = blob.raw_len.min(65536);
++        let mut bytes = vec![0; size as usize];
++        blob.reader
++            .take(size)
++            .read_exact(&mut bytes)
++            .await
++            .map_err(|_| denied())?;
++        Some((
++            base64::engine::general_purpose::STANDARD.encode(bytes),
++            blob.raw_len,
++        ))
++    };
++    let branch = target.branch.id;
++    let proposal = if propose {
++        let agent = identity.agent.as_ref().ok_or_else(denied)?;
++        let provenance = shelf_provenance(agent, None);
++        let change = Change {
++            path: path.clone(),
++            action: ChangeAction::Delete,
++            base_id: Some(object),
++            new_id: None,
++            kind: None,
++            executable: false,
++            size: None,
++            copy_from: None,
++        };
++        let approved = check_content(
++            &ctx,
++            agent,
++            &depot,
++            &cmd.branch,
++            cmd.revision,
++            "PSina deletion proposal",
++            std::slice::from_ref(&change),
++            &[],
++            Some(&provenance),
++        )
++        .await
++        .map_err(|_| denied())?;
++        if approved.id != branch {
++            return Err(denied());
++        }
++        Some((agent.principal.id.0, change, json_text(&provenance)?))
++    } else {
++        None
++    };
++
++    let encoded = json_text(&(
++        peer.installation(),
++        &cmd,
++        depot.id.0,
++        branch.0,
++        object,
++        identity.owner.principal.id.0,
++        identity.agent.as_ref().map(|a| a.principal.id.0),
++    ))?;
++    let binding = blob_id(encoded.as_bytes())
++        .map_err(|_| ApiError::internal())?
++        .to_string();
++    let ticket = Ticket {
++        request_id: cmd.request_id,
++        decision_id: cmd.decision_id,
++    };
++    let clock = ctx.clock().clone();
++    let (mut result, created) = ctx
++        .meta()
++        .store()
++        .write(move |tx| {
++            if tx
++                .depot_by_name(&cmd.depot)?
++                .is_none_or(|d| d.id != depot.id)
++                || tx
++                    .branch(depot.id, &cmd.branch)?
++                    .is_none_or(|b| b.id != branch || (propose && b.state != BranchState::Active))
++                || tx
++                    .revision(depot.id, cmd.revision)?
++                    .is_none_or(|r| r.branch_id != branch || r.root_tree != root)
++                || tx.obliterated_ids(depot.id)?.contains(&object)
++                || !identity.permits(tx, depot.id, &cmd.branch, &path, Level::Read)?
++            {
++                return Ok(None);
++            }
++            let db = tx.conn();
++            let (receipt, duplicate) = if let Some(row) = ticket.find(db)? {
++                if row.binding != binding {
++                    return Ok(None);
++                }
++                (row, true)
++            } else {
++                if ticket.used(db)? || !identity.current(tx)? {
++                    return Ok(None);
++                }
++                let shelf_id = if let Some((owner_id, change, provenance)) = proposal {
++                    let shelf = insert_proposal(
++                        tx,
++                        &NewShelf {
++                            depot: depot.id,
++                            branch_id: branch.0,
++                            base_rev: cmd.revision,
++                            owner_id,
++                            description: "PSina deletion proposal",
++                            provenance: Some(provenance),
++                            merged_from: None,
++                            changes: &[change],
++                            now: clock.now_ms(),
++                        },
++                    )?;
++                    Some(shelf.row.id)
++                } else {
++                    None
++                };
++                let row = Receipt {
++                    id: Uuid::new_v4().to_string(),
++                    shelf_id,
++                    binding,
++                };
++                ticket.record(db, &row)?;
++                (row, false)
++            };
++            // Failure here must roll back both the receipt and the shelf/outbox write.
++            if !identity.current(tx)? {
++                return Err(MetaError::BadValue("adapter work expired".into()));
++            }
++            let mut result = ticket.response(&receipt, duplicate);
++            result["path"] = json!(path.as_str());
++            result["revision"] = json!(cmd.revision);
++            result["object_id"] = json!(object.to_string());
++            Ok(Some((result, propose && !duplicate)))
++        })
++        .await
++        .map_err(|e| match e {
++            MetaError::BadValue(_) => denied(),
++            _ => ApiError::from(e),
++        })?
++        .ok_or_else(denied)?;
++    if let Some((bytes, size)) = portion {
++        result["prefix_base64"] = json!(bytes);
++        result["size"] = json!(size);
++    }
++    if created {
++        ctx.notify_events();
++    }
++    Ok(response(result))
++}
+diff --git a/lode/crates/lode-mod-shelves/tests/shelves.rs b/lode/crates/lode-mod-shelves/tests/shelves.rs
+index 058ddd4c8c20826e95ce3ba62ee6c71d5a5cd065..c001b76c618a263f2d75f802ae130c12bdf6d618 100644
+--- a/lode/crates/lode-mod-shelves/tests/shelves.rs
++++ b/lode/crates/lode-mod-shelves/tests/shelves.rs
+@@ -14,6 +14,9 @@ use lode_server::{init, open_state, AppState, Caller, ManualClock, ServerConfig}
+ use serde_json::{json, Value};
+ use tower::ServiceExt;
+ 
++#[path = "shelves/psina.rs"]
++mod psina;
++
+ struct H {
+     state: AppState,
+     clock: ManualClock,
+diff --git a/lode/crates/lode-mod-shelves/tests/shelves/psina.rs b/lode/crates/lode-mod-shelves/tests/shelves/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4981c80576729991f19ff03aa23dab248746463
+--- /dev/null
++++ b/lode/crates/lode-mod-shelves/tests/shelves/psina.rs
+@@ -0,0 +1,199 @@
++//! Exercise the real loopback extractor, module router and transactional shelf code.
++
++use super::*;
++use axum::extract::ConnectInfo;
++use lode_meta::PsinaMode;
++use lode_server::{ClientInfo, Clock};
++use std::io::Write;
++use uuid::Uuid;
++
++const WORK: &str = "/_psina/work";
++const RECEIPT: &str = "/_psina/receipt";
++
++async fn post(h: &H, uri: &str, body: &Value) -> (StatusCode, Value) {
++    let path = std::env::var_os("LODE_PSINA_KEY_FILE").unwrap();
++    let secret = std::fs::read_to_string(path).unwrap();
++    let req = Request::post(uri)
++        .extension(ConnectInfo(ClientInfo("127.0.0.1:19000".parse().unwrap())))
++        .header("host", format!("127.0.0.1:{}", h.state.listening().port()))
++        .header("content-type", "application/json")
++        .header("authorization", format!("Bearer {secret}"))
++        .body(Body::from(body.to_string()))
++        .unwrap();
++    let res = lode_server::router(h.state.clone())
++        .oneshot(req)
++        .await
++        .unwrap();
++    let status = res.status();
++    let bytes = res.into_body().collect().await.unwrap().to_bytes();
++    (status, serde_json::from_slice(&bytes).unwrap())
++}
++
++fn command(h: &H, propose: bool) -> Value {
++    json!({
++        "subject":"Subject", "agent": if propose { Some("bot") } else { None },
++        "operation": if propose {"shelf.propose"} else {"revision.read"},
++        "depot":"game", "branch":"main", "path":"a.txt", "revision":2,
++        "request_id":Uuid::new_v4(), "decision_id":Uuid::new_v4(),
++        "expires_at_ms":h.clock.now_ms() + 5000,
++    })
++}
++
++#[tokio::test]
++async fn adapter_work() {
++    // Configure the bridge in a fresh process, never mutating other tests' environment.
++    if std::env::var_os("LODE_SHELF_CHILD").is_none() {
++        let mut key = tempfile::NamedTempFile::new().unwrap();
++        write!(
++            key,
++            "{}{}",
++            Uuid::new_v4().simple(),
++            Uuid::new_v4().simple()
++        )
++        .unwrap();
++        key.flush().unwrap();
++        let status = std::process::Command::new(std::env::current_exe().unwrap())
++            .args(["--exact", "psina::adapter_work"])
++            .env("LODE_SHELF_CHILD", "1")
++            .env("LODE_PSINA_KEY_FILE", key.path().canonicalize().unwrap())
++            .env("LODE_PSINA_PORT", "1")
++            .env("LODE_PSINA_INSTALLATION", "site")
++            .status()
++            .unwrap();
++        assert!(status.success());
++        return;
++    }
++    let h = setup().await;
++    h.principal("bot", "agent", &["read", "shelve"]).await;
++    let bot = h
++        .state
++        .meta()
++        .write(|tx| {
++            let ana = tx.principal_by_name("ana")?.unwrap().id;
++            let bob = tx.principal_by_name("bob")?.unwrap().id;
++            tx.link_psina(ana, "site", "Subject")?;
++            tx.link_psina(bob, "site", "Other")?;
++            tx.set_psina_mode(PsinaMode::Pilot, &[ana, bob])?;
++            Ok(tx.principal_by_name("bot")?.unwrap().id)
++        })
++        .await
++        .unwrap();
++
++    let read = command(&h, false);
++    assert_eq!(
++        h.send("POST", WORK, &h.admin, read.clone()).await.0,
++        StatusCode::UNAUTHORIZED
++    );
++    let (s, metadata) = post(&h, WORK, &read).await;
++    assert_eq!(s, StatusCode::OK, "{metadata}");
++    assert_eq!(metadata["object_id"], id(b"one\ntwo\n"));
++    assert_eq!(metadata["path"], "a.txt");
++    assert_eq!(metadata["revision"], 2);
++    assert!(metadata.get("shelf_id").is_none());
++    assert_eq!(metadata["duplicate"], false);
++    assert_eq!(post(&h, WORK, &read).await.1["duplicate"], true);
++
++    for (field, invalid) in [
++        ("path", json!("secret")),
++        ("path", json!("../a.txt")),
++        ("path", json!("missing")),
++        ("revision", json!(1)),
++        ("branch", json!("other")),
++        ("agent", Value::Null),
++        ("subject", json!("subject")),
++        ("subject", json!("Other")),
++        ("operation", json!("shelf.submit")),
++        ("changes", json!([])),
++        ("decision_id", json!(Uuid::nil())),
++        ("request_id", json!("not-an-id")),
++        ("expires_at_ms", json!(h.clock.now_ms())),
++        ("expires_at_ms", json!(h.clock.now_ms() + 5001)),
++    ] {
++        let mut invalid_command = command(&h, true);
++        invalid_command[field] = invalid;
++        assert!(
++            post(&h, WORK, &invalid_command).await.0.is_client_error(),
++            "{field}"
++        );
++    }
++    assert!(h.events("shelf.created").await.is_empty());
++
++    // Force the receipt insert to fail after creating the proposal and outbox row.
++    let cmd = command(&h, true);
++    let ticket = json!({"request_id":cmd["request_id"], "decision_id":cmd["decision_id"]});
++    h.state
++        .meta()
++        .write(|tx| {
++            tx.conn()
++                .batch("CREATE UNIQUE INDEX mod_shelves_fail ON mod_shelves_psina_receipt ((1))")
++        })
++        .await
++        .unwrap();
++    assert!(!post(&h, WORK, &cmd).await.0.is_success());
++    assert!(h.list(&h.admin, "").await.is_empty());
++    assert!(h.events("shelf.created").await.is_empty());
++    assert_eq!(post(&h, RECEIPT, &ticket).await.0, StatusCode::NOT_FOUND);
++    h.state
++        .meta()
++        .write(|tx| tx.conn().batch("DROP INDEX mod_shelves_fail"))
++        .await
++        .unwrap();
++
++    let (first, second) = tokio::join!(post(&h, WORK, &cmd), post(&h, WORK, &cmd));
++    assert_eq!((first.0, second.0), (StatusCode::OK, StatusCode::OK));
++    let answer = first.1;
++    assert_ne!(answer["duplicate"], second.1["duplicate"]);
++    assert_eq!(answer["receipt_id"], second.1["receipt_id"]);
++    assert_eq!(answer["shelf_id"], second.1["shelf_id"]);
++    let shelf = answer["shelf_id"].as_u64().unwrap();
++    let (s, stored) = h.get(&h.admin, shelf, "").await;
++    assert_eq!(s, StatusCode::OK);
++    assert_eq!(stored["owner"]["name"], "bot");
++    assert_eq!(stored["agent_owner"], "ana");
++    assert_eq!(stored["base_rev"], 2);
++    assert_eq!(
++        stored["changes"],
++        json!([{"path":"a.txt","action":"delete","base_id":id(b"one\ntwo\n")}])
++    );
++    for (field, changed) in [
++        ("path", json!("b.txt")),
++        ("decision_id", json!(Uuid::new_v4())),
++        ("request_id", json!(Uuid::new_v4())),
++        ("operation", json!("revision.read")),
++    ] {
++        let mut altered = cmd.clone();
++        altered[field] = changed;
++        assert_eq!(
++            post(&h, WORK, &altered).await.0,
++            StatusCode::FORBIDDEN,
++            "{field}"
++        );
++    }
++    for (who, path) in [("bot", "b.txt"), ("ana", "secret/s.txt")] {
++        h.acl(json!({"depot":"game","subject":{"kind":"user","name":who},
++             "branch":"main","path":path,"effect":"deny","level":"read"}))
++            .await;
++        let mut restricted = command(&h, true);
++        restricted["path"] = json!(path);
++        assert_eq!(post(&h, WORK, &restricted).await.0, StatusCode::FORBIDDEN);
++        restricted["operation"] = json!("revision.read");
++        assert_eq!(post(&h, WORK, &restricted).await.0, StatusCode::FORBIDDEN);
++    }
++
++    h.state
++        .meta()
++        .write(move |tx| tx.set_principal_disabled(bot, true))
++        .await
++        .unwrap();
++    assert_eq!(post(&h, WORK, &cmd).await.0, StatusCode::FORBIDDEN);
++    h.clock.advance_ms(5000);
++    assert_eq!(post(&h, WORK, &read).await.0, StatusCode::FORBIDDEN);
++    let (s, receipt) = post(&h, RECEIPT, &ticket).await;
++    assert_eq!(s, StatusCode::OK);
++    assert_eq!(receipt["receipt_id"], answer["receipt_id"]);
++    assert_eq!(receipt["shelf_id"], shelf);
++    assert!(receipt.get("path").is_none() && receipt.get("object_id").is_none());
++    assert_eq!(h.list(&h.admin, "").await, vec![shelf]);
++    assert_eq!(h.events("shelf.created").await.len(), 1);
++    assert_eq!(h.head().await, 2);
++}
+diff --git a/lode/crates/lode-server/src/auth/caller.rs b/lode/crates/lode-server/src/auth/caller.rs
+index 934580326dc2f6dea34b5f23a0a38a35611c245f..a6f84e1abab962a8fcc61e486ca7c819a9507864 100644
+--- a/lode/crates/lode-server/src/auth/caller.rs
++++ b/lode/crates/lode-server/src/auth/caller.rs
+@@ -96,7 +96,10 @@ impl FromRequestParts<AppState> for Caller {
+             .map(str::trim)
+             .filter(|t| t.starts_with(TOKEN_PREFIX))
+             .ok_or_else(|| unauthenticated("malformed bearer token"))?;
+-        let caller = authenticate(state, token).await?;
++        let whoami = parts.method == axum::http::Method::GET
++            && parts.uri.path() == lode_proto::consts::paths::WHOAMI
++            && parts.uri.query().is_none();
++        let caller = authenticate_request(state, token, whoami).await?;
+         parts.extensions.insert(caller.clone());
+         Ok(caller)
+     }
+@@ -104,6 +107,15 @@ impl FromRequestParts<AppState> for Caller {
+ 
+ /// Resolves a bearer token to a caller.
+ pub(crate) async fn authenticate(state: &AppState, token: &str) -> Result<Caller, ApiError> {
++    // Non-HTTP consumers (including the web session and modules) have no PSina route.
++    authenticate_request(state, token, false).await
++}
++
++async fn authenticate_request(
++    state: &AppState,
++    token: &str,
++    whoami: bool,
++) -> Result<Caller, ApiError> {
+     let hash = hash_token(token);
+     let now = state.clock().now_ms();
+     let found = state
+@@ -115,6 +127,15 @@ pub(crate) async fn authenticate(state: &AppState, token: &str) -> Result<Caller
+             let Some(principal) = tx.principal(row.principal_id)? else {
+                 return Ok(None);
+             };
++            let marker = tx.psina_token(row.id)?;
++            if tx.psina_managed(principal.id)? != marker.is_some() {
++                return Ok(None);
++            }
++            if let Some(marker) = &marker {
++                if !whoami || !super::psina::linked(tx, &principal, marker)? {
++                    return Ok(None);
++                }
++            }
+             // An agent is disabled with its owner (SPEC §7.1).
+             let owner_disabled = match principal.owner_id {
+                 Some(o) if principal.kind == lode_meta::PrincipalKind::Agent => {
+@@ -123,10 +144,10 @@ pub(crate) async fn authenticate(state: &AppState, token: &str) -> Result<Caller
+                 _ => false,
+             };
+             let groups = tx.groups_of(principal.id)?;
+-            Ok(Some((row, principal, groups, owner_disabled)))
++            Ok(Some((row, principal, groups, owner_disabled, marker)))
+         })
+         .await?;
+-    let Some((row, principal, groups, owner_disabled)) = found else {
++    let Some((row, principal, groups, owner_disabled, marker)) = found else {
+         return Err(unauthenticated("invalid token"));
+     };
+     if !ct_eq(&row.hash, &hash) {
+@@ -141,6 +162,33 @@ pub(crate) async fn authenticate(state: &AppState, token: &str) -> Result<Caller
+     if owner_disabled {
+         return Err(unauthenticated("the agent's owner is disabled"));
+     }
++    if let Some(marker) = marker {
++        let invalid = || unauthenticated("invalid token");
++        let adapter = state.psina.as_ref().ok_or_else(invalid)?;
++        let id = row.id;
++        let user = principal.id;
++        if row.scopes.as_slice() != [super::SCOPE_READ]
++            || row.expires_at.is_none()
++            || !adapter.authorize(&marker, user, id).await
++        {
++            return Err(invalid());
++        }
++        // A logout or cutover may have raced the callback. Never hold a transaction
++        // open across the network; check the same token again before returning.
++        let valid = state
++            .meta()
++            .read(move |tx| {
++                Ok(tx
++                    .token_by_hash(&hash)?
++                    .is_some_and(|t| t.id == id && t.principal_id == user)
++                    && tx.psina_managed(user)?
++                    && tx.principal(user)?.is_some_and(|p| !p.disabled))
++            })
++            .await?;
++        if !valid || row.expires_at.is_some_and(|e| e <= state.clock().now_ms()) {
++            return Err(invalid());
++        }
++    }
+     let stale = match row.last_used_at {
+         Some(last) => now - last >= TOUCH_INTERVAL_MS,
+         None => true,
+diff --git a/lode/crates/lode-server/src/auth/handlers.rs b/lode/crates/lode-server/src/auth/handlers.rs
+index 30bb1ce71af6a38ab76b52935a7b6e128bca323b..48e0c406903c0611dc426d93cf10ec188b011af6 100644
+--- a/lode/crates/lode-server/src/auth/handlers.rs
++++ b/lode/crates/lode-server/src/auth/handlers.rs
+@@ -33,6 +33,7 @@ use crate::state::AppState;
+ /// The authentication, token and principal/group administration routes.
+ pub fn routes() -> Router<AppState> {
+     Router::new()
++        .route("/_psina", post(super::psina::bridge))
+         .route(paths::LOGIN, post(login))
+         .route(paths::PASSWORD, post(change_password))
+         .route(paths::WHOAMI, get(whoami))
+@@ -183,8 +184,11 @@ pub(crate) async fn issue_token(
+     let row = state
+         .meta()
+         .write(move |tx| {
++            if tx.psina_managed(principal)? {
++                return Ok(None);
++            }
+             let id = tx.create_token(principal, &name, &hash, &scopes, expires_at, now)?;
+-            Ok(TokenRow {
++            Ok(Some(TokenRow {
+                 id,
+                 principal_id: principal,
+                 name,
+@@ -193,9 +197,10 @@ pub(crate) async fn issue_token(
+                 expires_at,
+                 last_used_at: None,
+                 created_at: now,
+-            })
++            }))
+         })
+-        .await?;
++        .await?
++        .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated, "local sign-in unavailable"))?;
+     Ok((token, row))
+ }
+ 
+@@ -310,8 +315,14 @@ pub(crate) async fn change_own_password(
+     let id = principal.id;
+     state
+         .meta()
+-        .write(move |tx| tx.set_password_hash(id, Some(&hash)))
+-        .await?;
++        .write(move |tx| {
++            if tx.psina_managed(id)? {
++                return Ok(None);
++            }
++            tx.set_password_hash(id, Some(&hash)).map(Some)
++        })
++        .await?
++        .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated, "local sign-in unavailable"))?;
+     tracing::info!(principal = %principal.name, "password changed by its owner");
+     Ok(principal)
+ }
+@@ -336,7 +347,12 @@ async fn verify_name_and_password(
+     let lookup = name.to_owned();
+     let principal = state
+         .meta()
+-        .read(move |tx| tx.principal_by_name(&lookup))
++        .read(move |tx| {
++            let Some(user) = tx.principal_by_name(&lookup)? else {
++                return Ok(None);
++            };
++            Ok((!tx.psina_managed(user.id)?).then_some(user))
++        })
+         .await?;
+     // Agents and disabled accounts cannot sign in with a password; they still pay for one
+     // hash so the answer does not reveal which case applied.
+diff --git a/lode/crates/lode-server/src/auth/mod.rs b/lode/crates/lode-server/src/auth/mod.rs
+index 097c55ed8b6ef0a618a227a926d3c13c894871a9..8d6496bec366251c30dd147186a6a4b651cd4007 100644
+--- a/lode/crates/lode-server/src/auth/mod.rs
++++ b/lode/crates/lode-server/src/auth/mod.rs
+@@ -4,6 +4,7 @@
+ mod caller;
+ mod handlers;
+ mod password;
++pub(crate) mod psina;
+ mod ratelimit;
+ mod scopes;
+ mod sso;
+diff --git a/lode/crates/lode-server/src/auth/psina.rs b/lode/crates/lode-server/src/auth/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b5a950da66f736ddfcfb4715b1098c45638a651
+--- /dev/null
++++ b/lode/crates/lode-server/src/auth/psina.rs
+@@ -0,0 +1,338 @@
++//! Same-host adapter. Managed membership and session revocation live in metadata:
++//! removing the adapter configuration must never turn local sign-in back on.
++
++use std::{env, fs, path::PathBuf, time::Duration};
++
++use axum::extract::{Request, State};
++use axum::http::{header, HeaderMap};
++use axum::response::{IntoResponse, Response};
++use axum::Json;
++use lode_core::ErrorCode;
++use lode_meta::{PrincipalId, PrincipalKind, PrincipalRow, PsinaMode, PsinaToken, Reads, TokenId};
++use ring::hmac;
++use serde::Deserialize;
++use serde_json::{json, Value};
++
++use super::{
++    authenticate, ct_eq, generate_token, hash_token, random_verifier, ClientAddr, SCOPE_READ,
++};
++use crate::error::{ApiError, ApiResult};
++use crate::state::AppState;
++
++const LIFETIME_MS: i64 = 300_000;
++
++#[cfg(test)]
++mod tests;
++
++fn denied() -> ApiError {
++    ApiError::new(ErrorCode::Unauthenticated, "adapter request denied")
++}
++
++/// A marked token is usable only for its immutable, exact user binding.
++pub(super) fn linked(
++    tx: &impl Reads,
++    user: &PrincipalRow,
++    token: &PsinaToken,
++) -> lode_meta::Result<bool> {
++    Ok(user.kind == PrincipalKind::User
++        && tx.psina_link(user.id)?.is_some_and(|link| {
++            link.principal_id == user.id
++                && link.installation == token.installation
++                && link.subject == token.subject
++        }))
++}
++
++fn identifier(id: &str) -> bool {
++    (1..=255).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
++}
++
++fn key_bytes(hex: &str) -> Option<[u8; 32]> {
++    if hex.len() != 64
++        || !hex
++            .bytes()
++            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
++    {
++        return None;
++    }
++    let mut result = [0; 32];
++    for (i, byte) in result.iter_mut().enumerate() {
++        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
++    }
++    Some(result)
++}
++
++/// Local trust configuration. Deliberately does not implement Debug.
++pub(crate) struct Bridge {
++    installation: String,
++    bearer: String,
++    key: hmac::Key,
++    callback: String,
++    client: reqwest::Client,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Decision {
++    allow: bool,
++    proof: String,
++}
++
++impl Bridge {
++    /// An absent or unusable key disables both the bridge and managed tokens.
++    pub(crate) fn from_env() -> Option<Self> {
++        let path = PathBuf::from(env::var_os("LODE_PSINA_KEY_FILE")?);
++        let port = env::var("LODE_PSINA_PORT").ok()?.parse().ok()?;
++        let installation = env::var("LODE_PSINA_INSTALLATION").ok()?;
++        let meta = fs::symlink_metadata(&path).ok()?;
++        if !path.is_absolute() || !meta.is_file() || meta.len() > 66 {
++            return None;
++        }
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::PermissionsExt;
++            if meta.permissions().mode() & 0o077 != 0 {
++                return None;
++            }
++        }
++        let secret = fs::read_to_string(path).ok()?;
++        Self::new(installation, port, secret.trim_end_matches(['\r', '\n']))
++    }
++
++    pub(crate) fn new(installation: String, port: u16, secret: &str) -> Option<Self> {
++        if !identifier(&installation) || port == 0 {
++            return None;
++        }
++        Some(Self {
++            installation,
++            bearer: format!("Bearer {secret}"),
++            key: hmac::Key::new(hmac::HMAC_SHA256, &key_bytes(secret)?),
++            callback: format!("http://127.0.0.1:{port}/authorize"),
++            client: reqwest::Client::builder()
++                .no_proxy()
++                .redirect(reqwest::redirect::Policy::none())
++                .timeout(Duration::from_secs(2))
++                .pool_max_idle_per_host(0)
++                .build()
++                .ok()?,
++        })
++    }
++
++    fn authentic(&self, headers: &HeaderMap, port: u16) -> bool {
++        let one = |name| headers.get_all(name).iter().count() == 1;
++        one(header::AUTHORIZATION)
++            && headers
++                .get(header::AUTHORIZATION)
++                .is_some_and(|v| ct_eq(v.as_bytes(), self.bearer.as_bytes()))
++            && one(header::HOST)
++            && headers
++                .get(header::HOST)
++                .is_some_and(|v| v.as_bytes() == format!("127.0.0.1:{port}").as_bytes())
++            && headers
++                .get(header::CONTENT_TYPE)
++                .is_some_and(|v| v == "application/json")
++            && !headers.keys().any(|k| {
++                let name = k.as_str();
++                name.starts_with("x-forwarded")
++                    || name.starts_with("proxy-")
++                    || matches!(
++                        name,
++                        "origin" | "cookie" | "forwarded" | "via" | "x-real-ip"
++                    )
++            })
++    }
++
++    /// The callback carries neither bearer token. A fresh nonce binds the signed
++    /// answer to this invocation even if another process takes the local port.
++    pub(super) async fn authorize(
++        &self,
++        marker: &PsinaToken,
++        user: PrincipalId,
++        id: TokenId,
++    ) -> bool {
++        if self.installation != marker.installation {
++            return false;
++        }
++        let raw = json!({
++            "installation": self.installation, "subject": marker.subject,
++            "session_id": marker.session_id, "principal_id": user.0, "token_id": id.0,
++            "method": "GET", "path": lode_proto::consts::paths::WHOAMI, "nonce": random_verifier()
++        })
++        .to_string();
++        self.check(&raw).await.is_some()
++    }
++
++    async fn check(&self, raw: &str) -> Option<()> {
++        use std::fmt::Write;
++        let tag = hmac::sign(&self.key, format!("request\n{raw}").as_bytes());
++        let mut signature = String::with_capacity(64);
++        for b in tag.as_ref() {
++            write!(signature, "{b:02x}").ok()?;
++        }
++        let mut response = self
++            .client
++            .post(&self.callback)
++            .header("x-lode-psina-signature", signature)
++            .header(header::CONTENT_TYPE, "application/json")
++            .body(raw.to_owned())
++            .send()
++            .await
++            .ok()?;
++        if response.status() != reqwest::StatusCode::OK {
++            return None;
++        }
++        let mut body = Vec::new();
++        while let Some(bytes) = response.chunk().await.ok()? {
++            if body.len() + bytes.len() > 1024 {
++                return None;
++            }
++            body.extend_from_slice(&bytes);
++        }
++        let decision: Decision = serde_json::from_slice(&body).ok()?;
++        if !decision.allow {
++            return None;
++        }
++        hmac::verify(
++            &self.key,
++            format!("allow\n{raw}").as_bytes(),
++            &key_bytes(&decision.proof)?,
++        )
++        .ok()
++    }
++}
++
++#[derive(Deserialize)]
++#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
++enum Command {
++    Identify {
++        token: String,
++    },
++    Link {
++        principal_id: i64,
++        subject: String,
++    },
++    Mode {
++        mode: String,
++        #[serde(default)]
++        pilot: Vec<i64>,
++    },
++    Session {
++        subject: String,
++        session_id: String,
++    },
++    Revoke {
++        session_id: String,
++    },
++}
++
++/// Authenticate the private adapter before reading any command or work payload.
++pub(crate) fn adapter_identity<'a>(
++    state: &'a AppState,
++    ClientAddr(addr): ClientAddr,
++    headers: &HeaderMap,
++    uri: &axum::http::Uri,
++) -> ApiResult<&'a str> {
++    let adapter = state.psina.as_ref().ok_or_else(denied)?;
++    if !addr.is_some_and(|ip| ip.is_loopback())
++        || !adapter.authentic(headers, state.listening().port())
++        || uri.authority().is_some()
++        || uri.query().is_some()
++    {
++        return Err(denied());
++    }
++    Ok(&adapter.installation)
++}
++
++/// Accept commands only on a direct loopback connection with the independent
++/// adapter credential. Parse after authentication and never echo rejected data.
++pub(super) async fn bridge(
++    State(state): State<AppState>,
++    addr: ClientAddr,
++    request: Request,
++) -> ApiResult<Response> {
++    let installation = adapter_identity(&state, addr, request.headers(), request.uri())?;
++    let bytes = axum::body::to_bytes(request.into_body(), 16 * 1024)
++        .await
++        .map_err(|_| denied())?;
++    let command = serde_json::from_slice(&bytes).map_err(|_| denied())?;
++    let result = execute(&state, installation.to_owned(), command).await?;
++    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
++}
++
++async fn execute(state: &AppState, installation: String, command: Command) -> ApiResult<Value> {
++    if let Command::Identify { token } = command {
++        let caller = authenticate(state, &token).await.map_err(|_| denied())?;
++        if caller.principal.kind != PrincipalKind::User {
++            return Err(denied());
++        }
++        return Ok(json!({"principal_id": caller.principal.id.0}));
++    }
++    let now = state.clock().now_ms();
++    state
++        .meta()
++        .write(move |tx| dispatch(tx, installation, command, now))
++        .await
++        .map_err(|_| denied())?
++        .ok_or_else(denied)
++}
++
++fn dispatch(
++    tx: &lode_meta::WriteTx<'_>,
++    installation: String,
++    command: Command,
++    now: i64,
++) -> lode_meta::Result<Option<Value>> {
++    if tx.psina_installation()?.is_some_and(|i| i != installation) {
++        return Ok(None);
++    }
++    match command {
++        Command::Link {
++            principal_id,
++            subject,
++        } if identifier(&subject) => {
++            let user = PrincipalId(principal_id);
++            tx.link_psina(user, &installation, &subject)?;
++        }
++        Command::Mode { mode, pilot } => {
++            let mode = match mode.as_str() {
++                "standalone" if pilot.is_empty() => PsinaMode::Standalone,
++                "pilot" if !pilot.is_empty() => PsinaMode::Pilot,
++                "managed" if pilot.is_empty() => PsinaMode::Managed,
++                _ => return Ok(None),
++            };
++            let members = pilot.into_iter().map(PrincipalId).collect::<Vec<_>>();
++            tx.set_psina_mode(mode, &members)?;
++        }
++        Command::Session {
++            subject,
++            session_id,
++        } if identifier(&session_id) && identifier(&subject) => {
++            let Some(user) = tx.psina_principal(&installation, &subject)? else {
++                return Ok(None);
++            };
++            if !tx.psina_managed(user)? {
++                return Ok(None);
++            }
++            let token = generate_token(&mut rand::rngs::OsRng);
++            let scopes = [SCOPE_READ.to_owned()];
++            let expires = now.saturating_add(LIFETIME_MS);
++            let id = tx.create_token(
++                user,
++                "PSina",
++                &hash_token(&token),
++                &scopes,
++                Some(expires),
++                now,
++            )?;
++            tx.mark_psina_token(id, &installation, &subject, &session_id)?;
++            return Ok(Some(json!({
++                "principal_id": user.0, "token": token, "token_id": id.0,
++                "scopes": scopes, "expires_at_ms": expires
++            })));
++        }
++        Command::Revoke { session_id } if identifier(&session_id) => {
++            tx.revoke_psina_session(&installation, &session_id)?;
++        }
++        _ => return Ok(None),
++    }
++    Ok(Some(json!({"ok":true})))
++}
+diff --git a/lode/crates/lode-server/src/auth/psina/tests.rs b/lode/crates/lode-server/src/auth/psina/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fa3b38d3da787b8771ada02a4d2270c91076055
+--- /dev/null
++++ b/lode/crates/lode-server/src/auth/psina/tests.rs
+@@ -0,0 +1,261 @@
++//! Exercise the public router and a real loopback callback without changing process env.
++use std::sync::{Arc, OnceLock};
++
++use axum::body::{to_bytes, Body};
++use axum::extract::ConnectInfo;
++use axum::http::StatusCode;
++use axum::routing::post;
++use axum::Router;
++use lode_proto::consts::paths;
++use tower::ServiceExt;
++
++use super::*;
++
++const START: i64 = 1_800_000_000_000;
++const LOCAL: &str = "127.0.0.1:19000";
++
++async fn setup() -> (tempfile::TempDir, AppState, crate::ManualClock, String) {
++    let dir = tempfile::tempdir().unwrap();
++    let report = crate::init(dir.path()).await.unwrap();
++    let clock = crate::ManualClock::new(START);
++    let mut state = crate::open_state(
++        crate::ServerConfig::with_data_dir(dir.path()),
++        Arc::new(clock.clone()),
++        vec![],
++    )
++    .await
++    .unwrap();
++    state.psina = Some(Arc::new(
++        Bridge::new("site".into(), 1, &"ab".repeat(32)).unwrap(),
++    ));
++    (dir, state, clock, report.admin_token)
++}
++
++fn request(state: &AppState, body: Value, remote: &str) -> Request {
++    Request::post("/_psina")
++        .header(header::HOST, state.listening().to_string())
++        .header(header::AUTHORIZATION, format!("Bearer {}", "ab".repeat(32)))
++        .header(header::CONTENT_TYPE, "application/json")
++        .extension(ConnectInfo(crate::ClientInfo(remote.parse().unwrap())))
++        .body(Body::from(body.to_string()))
++        .unwrap()
++}
++
++async fn send(state: &AppState, request: Request) -> (StatusCode, Value) {
++    let response = crate::router(state.clone()).oneshot(request).await.unwrap();
++    let status = response.status();
++    let body = to_bytes(response.into_body(), 8192).await.unwrap();
++    (status, serde_json::from_slice(&body).unwrap())
++}
++
++async fn command(state: &AppState, body: Value) -> Value {
++    let (status, result) = send(state, request(state, body, LOCAL)).await;
++    assert_eq!(status, StatusCode::OK);
++    result
++}
++
++async fn get(state: &AppState, path: &str, token: &str) -> StatusCode {
++    let request = Request::get(path)
++        .header(header::AUTHORIZATION, format!("Bearer {token}"))
++        .body(Body::empty())
++        .unwrap();
++    send(state, request).await.0
++}
++
++#[tokio::test]
++async fn adapter_requires_a_direct_authenticated_loopback_connection() {
++    let (_dir, state, _, token) = setup().await;
++    let identify = json!({"action":"identify","token":token});
++    let mut wrong = request(&state, identify.clone(), LOCAL);
++    wrong
++        .headers_mut()
++        .insert(header::AUTHORIZATION, "Bearer wrong".parse().unwrap());
++    let mut proxy = request(&state, identify.clone(), LOCAL);
++    proxy
++        .headers_mut()
++        .insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
++    let mut cross_site = request(&state, identify.clone(), LOCAL);
++    cross_site
++        .headers_mut()
++        .insert(header::ORIGIN, "https://other.example".parse().unwrap());
++    let mut wrong_host = request(&state, identify.clone(), LOCAL);
++    wrong_host
++        .headers_mut()
++        .insert(header::HOST, "other.example".parse().unwrap());
++    for req in [
++        wrong,
++        proxy,
++        cross_site,
++        wrong_host,
++        request(&state, identify.clone(), "192.0.2.20:19000"),
++    ] {
++        let (status, body) = send(&state, req).await;
++        assert_eq!(status, StatusCode::UNAUTHORIZED);
++        assert!(!body.to_string().contains(&token));
++    }
++    let id = command(&state, identify).await["principal_id"]
++        .as_i64()
++        .unwrap();
++    let agent = state
++        .meta()
++        .write(move |tx| {
++            tx.create_principal(
++                &lode_meta::NewPrincipal {
++                    name: "bot".into(),
++                    kind: PrincipalKind::Agent,
++                    owner_id: Some(PrincipalId(id)),
++                    display_name: None,
++                    password_hash: None,
++                },
++                START,
++            )
++        })
++        .await
++        .unwrap();
++    let issue =
++        || crate::auth::issue_token(&state, agent, "bot".into(), vec![SCOPE_READ.into()], None);
++    let (bot, _) = issue().await.unwrap();
++    for body in [
++        json!({"action":"identify","token":bot}),
++        json!({"action":"link","principal_id":agent.0,"subject":"bot"}),
++    ] {
++        assert_eq!(
++            send(&state, request(&state, body, LOCAL)).await.0,
++            StatusCode::UNAUTHORIZED
++        );
++    }
++    command(
++        &state,
++        json!({"action":"link","principal_id":id,"subject":"Alice"}),
++    )
++    .await;
++    command(&state, json!({"action":"mode","mode":"pilot","pilot":[id]})).await;
++    assert!(issue().await.is_err());
++    assert!(authenticate(&state, &bot).await.is_err());
++    assert!(authenticate(&state, &token).await.is_err());
++    let mismatched = json!({"action":"session","subject":"alice","session_id":"abc"});
++    assert_eq!(
++        send(&state, request(&state, mismatched, LOCAL)).await.0,
++        StatusCode::UNAUTHORIZED
++    );
++}
++
++async fn callback(
++    headers: HeaderMap,
++    State(first): State<Arc<OnceLock<String>>>,
++    raw: String,
++) -> Json<Value> {
++    assert!(!headers.contains_key(header::AUTHORIZATION));
++    let key = hmac::Key::new(hmac::HMAC_SHA256, &[0xab; 32]);
++    let signature = key_bytes(headers["x-lode-psina-signature"].to_str().unwrap()).unwrap();
++    hmac::verify(&key, format!("request\n{raw}").as_bytes(), &signature).unwrap();
++    let body: Value = serde_json::from_str(&raw).unwrap();
++    assert_eq!(body["subject"], "user");
++    assert_eq!(body["path"], paths::WHOAMI);
++    assert_eq!(body["method"], "GET");
++    assert!(body["token_id"].is_number() && body["nonce"].is_string());
++    // Replay the first positive answer for every later request.
++    let proof = first.get_or_init(|| {
++        use std::fmt::Write;
++        let mut hex = String::new();
++        for b in hmac::sign(&key, format!("allow\n{raw}").as_bytes()).as_ref() {
++            write!(hex, "{b:02x}").unwrap();
++        }
++        hex
++    });
++    Json(json!({"allow":true,"proof":proof}))
++}
++
++#[tokio::test]
++async fn managed_requests_require_a_fresh_signed_decision_and_live_session() {
++    let (_dir, mut state, clock, admin) = setup().await;
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    state.psina = Some(Arc::new(
++        Bridge::new("site".into(), port, &"ab".repeat(32)).unwrap(),
++    ));
++    let app = Router::new()
++        .route("/authorize", post(callback))
++        .with_state(Arc::new(OnceLock::new()));
++    let service = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
++    let id =
++        command(&state, json!({"action":"identify","token":admin})).await["principal_id"].clone();
++    command(
++        &state,
++        json!({"action":"link","principal_id":id,"subject":"user"}),
++    )
++    .await;
++    command(&state, json!({"action":"mode","mode":"managed"})).await;
++    let issue = json!({"action":"session","subject":"user","session_id":"sid"});
++    let session = command(&state, issue.clone()).await;
++    assert_eq!(session["scopes"], json!(["read"]));
++    assert_eq!(session["expires_at_ms"], START + 300_000);
++    let bearer = session["token"].as_str().unwrap();
++    assert!(authenticate(&state, bearer).await.is_err());
++    assert_eq!(
++        get(&state, paths::ADMIN_PRINCIPALS, bearer).await,
++        StatusCode::UNAUTHORIZED
++    );
++    let mut offline = state.clone();
++    offline.psina = None;
++    // Simulate an unmarked row surviving a cutover. The mode still applies
++    // even when a server restarts without its local adapter configuration.
++    let legacy = generate_token(&mut rand::rngs::OsRng);
++    let legacy_hash = hash_token(&legacy);
++    let owner = PrincipalId(id.as_i64().unwrap());
++    state
++        .meta()
++        .write(move |tx| {
++            tx.create_token(
++                owner,
++                "legacy",
++                &legacy_hash,
++                &[SCOPE_READ.into()],
++                None,
++                START,
++            )
++        })
++        .await
++        .unwrap();
++    assert_eq!(
++        get(&state, paths::WHOAMI, &legacy).await,
++        StatusCode::UNAUTHORIZED
++    );
++    for token in [&admin[..], bearer, &legacy[..]] {
++        assert_eq!(
++            get(&offline, paths::WHOAMI, token).await,
++            StatusCode::UNAUTHORIZED
++        );
++    }
++    clock.advance_ms(300_000);
++    assert_eq!(
++        get(&state, paths::WHOAMI, bearer).await,
++        StatusCode::UNAUTHORIZED
++    );
++    clock.set_ms(START);
++    assert_eq!(get(&state, paths::WHOAMI, bearer).await, StatusCode::OK);
++    assert_eq!(
++        get(&state, paths::WHOAMI, bearer).await,
++        StatusCode::UNAUTHORIZED
++    );
++    service.abort();
++    let _ = service.await;
++    assert_eq!(
++        get(&state, paths::WHOAMI, bearer).await,
++        StatusCode::UNAUTHORIZED
++    );
++    command(&state, json!({"action":"revoke","session_id":"sid"})).await;
++    assert_eq!(
++        send(&state, request(&state, issue, LOCAL)).await.0,
++        StatusCode::UNAUTHORIZED
++    );
++    let hash = hash_token(bearer);
++    assert!(state
++        .meta()
++        .read(move |tx| tx.token_by_hash(&hash))
++        .await
++        .unwrap()
++        .is_none());
++    command(&state, json!({"action":"mode","mode":"standalone"})).await;
++    assert!(authenticate(&state, &admin).await.is_err());
++}
+diff --git a/lode/crates/lode-server/src/auth/sso/mod.rs b/lode/crates/lode-server/src/auth/sso/mod.rs
+index d2512386f72abd008ec5b0233ba2942039edbbfb..6911c0fba5f9545f069abffc7fc75006089306c4 100644
+--- a/lode/crates/lode-server/src/auth/sso/mod.rs
++++ b/lode/crates/lode-server/src/auth/sso/mod.rs
+@@ -630,9 +630,9 @@ async fn find_user(
+         .meta()
+         .write(move |tx| {
+             if let Some(p) = tx.principal_by_sso(&who)? {
+-                return Ok(Some(p));
++                return Ok((!tx.psina_managed(p.id)?).then_some(p));
+             }
+-            if !auto_create {
++            if !auto_create || tx.psina_mode()? != lode_meta::PsinaMode::Standalone {
+                 return Ok(None);
+             }
+             let base = name_from(&who);
+@@ -721,6 +721,52 @@ async fn token(
+ mod tests {
+     use super::*;
+ 
++    #[tokio::test]
++    async fn legacy_sso_cannot_create_a_second_identity_during_cutover() {
++        let dir = tempfile::tempdir().unwrap();
++        crate::init(dir.path()).await.unwrap();
++        let state = crate::open_state(
++            crate::ServerConfig::with_data_dir(dir.path()),
++            std::sync::Arc::new(crate::ManualClock::new(1_800_000_000_000)),
++            vec![],
++        )
++        .await
++        .unwrap();
++        let mut cfg = OidcConfig::new("https://id.example", "lode").unwrap();
++        cfg.auto_create = true;
++        let mut claims = Map::new();
++        claims.insert("email".into(), Value::from("a@example.com"));
++        let id = find_user(&state, &cfg, &claims).await.unwrap().id;
++        for mode in [lode_meta::PsinaMode::Pilot, lode_meta::PsinaMode::Managed] {
++            state
++                .meta()
++                .write(move |tx| {
++                    tx.link_psina(id, "install", "subject")?;
++                    let roster = [id];
++                    tx.set_psina_mode(
++                        mode,
++                        if mode == lode_meta::PsinaMode::Pilot {
++                            &roster
++                        } else {
++                            &[]
++                        },
++                    )
++                })
++                .await
++                .unwrap();
++            assert!(find_user(&state, &cfg, &claims).await.is_err());
++            let mut fresh = Map::new();
++            fresh.insert("email".into(), Value::from("unknown@example.com"));
++            assert!(find_user(&state, &cfg, &fresh).await.is_err());
++            assert!(state
++                .meta()
++                .read(|tx| tx.principal_by_sso("unknown@example.com"))
++                .await
++                .unwrap()
++                .is_none());
++        }
++    }
++
+     #[test]
+     fn names_from_identities() {
+         assert_eq!(name_from("Ana.Lima@example.com"), "ana.lima");
+diff --git a/lode/crates/lode-server/src/module/ctx.rs b/lode/crates/lode-server/src/module/ctx.rs
+index a2e4c55ed8df2713618996ce7be49b16ca46f1fb..f099a350455ef2e77079a61c7ee974eff8279922 100644
+--- a/lode/crates/lode-server/src/module/ctx.rs
++++ b/lode/crates/lode-server/src/module/ctx.rs
+@@ -21,6 +21,9 @@ use crate::perm::DepotAccess;
+ use crate::read::{self, FileChange, FileContent, ReadableRev, View, Visibility};
+ use crate::state::AppState;
+ 
++mod psina;
++pub use psina::{PsinaPeer, PsinaWork};
++
+ /// The context handed to a module: its name and the server's public services.
+ #[derive(Clone)]
+ pub struct ModuleCtx {
+diff --git a/lode/crates/lode-server/src/module/ctx/psina.rs b/lode/crates/lode-server/src/module/ctx/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5975c2cac2f3766d7547ba23ab368ccdffc44559
+--- /dev/null
++++ b/lode/crates/lode-server/src/module/ctx/psina.rs
+@@ -0,0 +1,238 @@
++//! Narrow adapter access for the shelves module. These identities are request-local:
++//! no token is issued, and neither caller can submit a commit or bypass path rules.
++
++use std::sync::{Arc, Weak};
++use std::time::{Duration, Instant};
++
++use axum::extract::FromRequestParts;
++use axum::http::{request::Parts, Method};
++use lode_core::{DepotId, DepotPath, ErrorCode};
++use lode_meta::{PrincipalId, PrincipalKind, PrincipalRow, PsinaMode, Reads, TokenId};
++use lode_proto::commit::Via;
++
++use super::ModuleCtx;
++use crate::auth::{
++    psina::{adapter_identity, Bridge},
++    Caller, ClientAddr, SCOPE_READ,
++};
++use crate::clock::SharedClock;
++use crate::error::{ApiError, ApiResult};
++use crate::perm::{Level, Permissions};
++
++const WINDOW_MS: i64 = 5_000;
++
++#[cfg(test)]
++mod tests;
++
++fn denied() -> ApiError {
++    ApiError::new(ErrorCode::PermissionDenied, "adapter work denied")
++}
++
++/// Proof that a request arrived directly from the configured local adapter.
++/// Extract before the body, including for historical receipt queries.
++#[derive(Clone)]
++pub struct PsinaPeer {
++    bridge: Weak<Bridge>,
++    installation: String,
++    work: bool,
++    received: Instant,
++    received_ms: i64,
++}
++
++impl PsinaPeer {
++    /// Configured installation, independent of any identifier in the payload.
++    pub fn installation(&self) -> &str {
++        &self.installation
++    }
++
++    fn live(&self, now: i64, expires: i64) -> bool {
++        let budget = expires.saturating_sub(self.received_ms);
++        (1..=WINDOW_MS).contains(&budget)
++            && (self.received_ms..expires).contains(&now)
++            && self.received.elapsed() < Duration::from_millis(budget as u64)
++    }
++}
++
++impl FromRequestParts<ModuleCtx> for PsinaPeer {
++    type Rejection = ApiError;
++
++    async fn from_request_parts(parts: &mut Parts, ctx: &ModuleCtx) -> ApiResult<Self> {
++        let received = Instant::now();
++        let received_ms = ctx.clock().now_ms();
++        if ctx.module_name() != "shelves" || parts.method != Method::POST {
++            return Err(denied());
++        }
++        let work = match parts.uri.path() {
++            "/_psina/work" => true,
++            "/_psina/receipt" => false,
++            _ => return Err(denied()),
++        };
++        let Ok(addr) = ClientAddr::from_request_parts(parts, ctx).await;
++        let installation = adapter_identity(&ctx.state, addr, &parts.headers, &parts.uri)?;
++        Ok(Self {
++            bridge: Arc::downgrade(ctx.state.psina.as_ref().ok_or_else(denied)?),
++            installation: installation.to_owned(),
++            work,
++            received,
++            received_ms,
++        })
++    }
++}
++
++/// A PSina action bound to a local human and, for proposals, their own agent.
++/// Call [Self::permits] in the transaction immediately before the effect.
++#[derive(Clone)]
++pub struct PsinaWork {
++    /// The linked human, with no administrator or token-creation privileges.
++    pub owner: Caller,
++    /// The named local agent. A human working alone may only read.
++    pub agent: Option<Caller>,
++    peer: PsinaPeer,
++    subject: String,
++    mode: PsinaMode,
++    epoch: u64,
++    clock: SharedClock,
++    expires_at_ms: i64,
++}
++
++fn caller(tx: &dyn Reads, mut principal: PrincipalRow) -> lode_meta::Result<Caller> {
++    let groups = tx.groups_of(principal.id)?;
++    let mut scopes = vec![SCOPE_READ.to_owned()];
++    if principal.kind == PrincipalKind::Agent {
++        scopes.push("shelve".to_owned());
++    }
++    principal.password_hash = None;
++    principal.sso_id = None;
++    Ok(Caller {
++        principal,
++        scopes,
++        token_id: TokenId(0),
++        groups,
++        via: Via::Api,
++    })
++}
++
++fn active(tx: &dyn Reads, caller: &Caller, owner: Option<PrincipalId>) -> lode_meta::Result<bool> {
++    let id = caller.principal.id;
++    let kind = if owner.is_some() {
++        PrincipalKind::Agent
++    } else {
++        PrincipalKind::User
++    };
++    Ok(tx.principal(id)?.is_some_and(|p| {
++        p.kind == kind
++            && p.owner_id == owner
++            && !p.disabled
++            && p.deleted_at.is_none()
++            && p.name == caller.principal.name
++    }) && tx.psina_managed(id)?
++        && tx.groups_of(id)? == caller.groups)
++}
++
++impl PsinaWork {
++    fn live(&self) -> bool {
++        self.peer.live(self.clock.now_ms(), self.expires_at_ms)
++    }
++
++    /// Check identity, mode, group membership and expiry against the current transaction.
++    pub fn current(&self, tx: &dyn Reads) -> lode_meta::Result<bool> {
++        let owner = self.owner.principal.id;
++        if !self.live()
++            || tx.access_epoch()? != self.epoch
++            || tx.psina_mode()? != self.mode
++            || tx.psina_principal(self.peer.installation(), &self.subject)? != Some(owner)
++            || !active(tx, &self.owner, None)?
++        {
++            return Ok(false);
++        }
++        if let Some(agent) = &self.agent {
++            if !active(tx, agent, Some(owner))? {
++                return Ok(false);
++            }
++        }
++        Ok(self.live())
++    }
++
++    /// Re-evaluate the exact path using both principals' current ACLs. Reading
++    /// and proposing both need read permission. Neither may write or submit.
++    pub fn permits(
++        &self,
++        tx: &dyn Reads,
++        depot: DepotId,
++        branch: &str,
++        path: &DepotPath,
++        need: Level,
++    ) -> lode_meta::Result<bool> {
++        if need != Level::Read || !self.current(tx)? {
++            return Ok(false);
++        }
++        let Some(rules) = Permissions::in_transaction(tx, depot)? else {
++            return Ok(false);
++        };
++        let allowed = |c: &Caller| rules.depot(c, depot).level(branch, path) >= need;
++        Ok(allowed(&self.owner) && self.agent.as_ref().is_none_or(allowed) && self.live())
++    }
++}
++
++impl ModuleCtx {
++    /// Resolve only exact, already-linked identities. The expiry comes from the
++    /// original adapter decision, so time spent waiting for the request counts.
++    pub async fn psina_work(
++        &self,
++        peer: &PsinaPeer,
++        subject: &str,
++        agent: Option<&str>,
++        expires_at_ms: i64,
++    ) -> ApiResult<PsinaWork> {
++        if self.module_name() != "shelves"
++            || !peer.work
++            || !self
++                .state
++                .psina
++                .as_ref()
++                .is_some_and(|bridge| peer.bridge.ptr_eq(&Arc::downgrade(bridge)))
++            || !peer.live(self.clock().now_ms(), expires_at_ms)
++        {
++            return Err(denied());
++        }
++        let peer = peer.clone();
++        let clock = self.clock().clone();
++        let subject = subject.to_owned();
++        let agent = agent.map(str::to_owned);
++        self.meta()
++            .read(move |tx| {
++                let Some(id) = tx.psina_principal(peer.installation(), &subject)? else {
++                    return Ok(None);
++                };
++                let Some(p) = tx.principal(id)? else {
++                    return Ok(None);
++                };
++                let owner = caller(tx, p)?;
++                let agent = match agent {
++                    Some(name) => {
++                        let Some(p) = tx.principal_by_name(&name)? else {
++                            return Ok(None);
++                        };
++                        if p.name != name {
++                            return Ok(None);
++                        }
++                        Some(caller(tx, p)?)
++                    }
++                    None => None,
++                };
++                let work = PsinaWork {
++                    owner,
++                    agent,
++                    peer,
++                    subject,
++                    mode: tx.psina_mode()?,
++                    epoch: tx.access_epoch()?,
++                    clock,
++                    expires_at_ms,
++                };
++                Ok(work.current(tx)?.then_some(work))
++            })
++            .await?
++            .ok_or_else(denied)
++    }
++}
+diff --git a/lode/crates/lode-server/src/module/ctx/psina/tests.rs b/lode/crates/lode-server/src/module/ctx/psina/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5354d310ec87a0716a6122ec4df84de3c842a06
+--- /dev/null
++++ b/lode/crates/lode-server/src/module/ctx/psina/tests.rs
+@@ -0,0 +1,168 @@
++use super::*;
++use axum::extract::ConnectInfo;
++use axum::http::Request;
++use lode_meta::{AccessLevel, AclEffect, AclId, AclRow, AclSubject, NewPrincipal};
++
++const START: i64 = 1_800_000_000_000;
++const UNTIL: i64 = START + WINDOW_MS;
++
++async fn extract(ctx: &ModuleCtx, route: &str, secret: &str) -> ApiResult<PsinaPeer> {
++    let (mut parts, ()) = Request::post(route)
++        .header("host", "127.0.0.1:7480")
++        .header("content-type", "application/json")
++        .header("authorization", format!("Bearer {secret}"))
++        .extension(ConnectInfo(crate::ClientInfo(
++            "127.0.0.1:12345".parse().unwrap(),
++        )))
++        .body(())
++        .unwrap()
++        .into_parts();
++    PsinaPeer::from_request_parts(&mut parts, ctx).await
++}
++
++#[tokio::test]
++async fn work_is_bound_to_the_adapter_both_principals_acl_and_deadline() {
++    let dir = tempfile::tempdir().unwrap();
++    crate::init(dir.path()).await.unwrap();
++    let clock = crate::ManualClock::new(START);
++    let mut state = crate::open_state(
++        crate::ServerConfig::with_data_dir(dir.path()),
++        Arc::new(clock.clone()),
++        vec![],
++    )
++    .await
++    .unwrap();
++    let key = "ab".repeat(32);
++    state.psina = Some(Arc::new(Bridge::new("site".into(), 1, &key).unwrap()));
++    let ctx = state.module_ctx("shelves");
++    assert!(extract(&ctx, "/_psina/work", "wrong").await.is_err());
++    let receipt = extract(&ctx, "/_psina/receipt", &key).await.unwrap();
++    assert_eq!(receipt.installation(), "site");
++    let (depot, owner, agent, rule) = state
++        .meta()
++        .write(|tx| {
++            let owner = tx.principal_by_name("admin")?.unwrap().id;
++            let add = |name: &str, owner_id: Option<PrincipalId>| {
++                tx.create_principal(
++                    &NewPrincipal {
++                        kind: if owner_id.is_some() {
++                            PrincipalKind::Agent
++                        } else {
++                            PrincipalKind::User
++                        },
++                        owner_id,
++                        name: name.into(),
++                        display_name: None,
++                        password_hash: None,
++                    },
++                    START,
++                )
++            };
++            let agent = add("bot", Some(owner))?;
++            let other = add("other", None)?;
++            add("other-bot", Some(other))?;
++            tx.link_psina(owner, "site", "Subject")?;
++            tx.set_psina_mode(PsinaMode::Managed, &[])?;
++            let depot = tx.create_depot("art", START)?.id;
++            let allow = |id, path: &str| {
++                tx.insert_acl(&AclRow {
++                    id: AclId(0),
++                    subject: AclSubject::User(id),
++                    depot_id: Some(depot),
++                    branch_glob: "main".into(),
++                    path_glob: path.into(),
++                    effect: AclEffect::Allow,
++                    level: AccessLevel::Write,
++                })
++            };
++            allow(owner, "art/shared")?;
++            allow(owner, "art/owner")?;
++            allow(agent, "art/agent")?;
++            let rule = allow(agent, "art/shared")?;
++            Ok((depot, owner, agent, rule))
++        })
++        .await
++        .unwrap();
++    let peer = extract(&ctx, "/_psina/work", &key).await.unwrap();
++    assert!(ctx
++        .psina_work(&receipt, "Subject", None, UNTIL)
++        .await
++        .is_err());
++    for (subject, agent, expiration) in [
++        ("subject", None, UNTIL),
++        ("Subject", Some("other-bot"), UNTIL),
++        ("Subject", Some("admin"), UNTIL),
++        ("Subject", None, START),
++        ("Subject", None, UNTIL + 1),
++    ] {
++        assert!(ctx
++            .psina_work(&peer, subject, agent, expiration)
++            .await
++            .is_err());
++    }
++    let human = ctx.psina_work(&peer, "Subject", None, UNTIL).await.unwrap();
++    let work = ctx
++        .psina_work(&peer, "Subject", Some("bot"), UNTIL)
++        .await
++        .unwrap();
++    assert!(!ctx.auth().is_server_admin(&work.owner));
++    assert_eq!(work.agent.as_ref().unwrap().scopes, ["read", "shelve"]);
++    state
++        .meta()
++        .write(move |tx| {
++            let path = DepotPath::parse("art/shared").unwrap();
++            assert!(human.permits(tx, depot, "main", &path, Level::Read)?);
++            assert!(!human.permits(tx, depot, "main", &path, Level::Write)?);
++            assert!(work.permits(tx, depot, "main", &path, Level::Read)?);
++            assert!(!work.permits(tx, depot, "main", &path, Level::Write)?);
++            assert!(!work.permits(tx, depot, "main", &path, Level::Admin)?);
++            assert!(!work.permits(tx, depot, "release", &path, Level::Read)?);
++            for neighbor in ["art/agent", "art/owner"] {
++                assert!(!work.permits(
++                    tx,
++                    depot,
++                    "main",
++                    &DepotPath::parse(neighbor).unwrap(),
++                    Level::Read
++                )?);
++            }
++            for id in [owner, agent] {
++                tx.set_principal_disabled(id, true)?;
++                assert!(!work.current(tx)?);
++                tx.set_principal_disabled(id, false)?;
++            }
++            assert!(work.current(tx)?);
++            tx.delete_acl(rule)?;
++            assert!(!work.current(tx)?);
++            Ok(())
++        })
++        .await
++        .unwrap();
++    let work = ctx
++        .psina_work(&peer, "Subject", Some("bot"), UNTIL)
++        .await
++        .unwrap();
++    let human = ctx.psina_work(&peer, "Subject", None, UNTIL).await.unwrap();
++    state
++        .meta()
++        .write(move |tx| {
++            assert!(!work.permits(
++                tx,
++                depot,
++                "main",
++                &DepotPath::parse("art/shared").unwrap(),
++                Level::Read
++            )?);
++            tx.set_psina_mode(PsinaMode::Pilot, &[owner])?;
++            assert!(!human.current(tx)?);
++            Ok(())
++        })
++        .await
++        .unwrap();
++    let work = ctx
++        .psina_work(&peer, "Subject", Some("bot"), UNTIL)
++        .await
++        .unwrap();
++    clock.advance_ms(WINDOW_MS);
++    assert!(!ctx.meta().read(move |tx| work.current(tx)).await.unwrap());
++}
+diff --git a/lode/crates/lode-server/src/module/mod.rs b/lode/crates/lode-server/src/module/mod.rs
+index 97bd358b4ff991f4f6ce5822d82570d79117ac52..4b2b09f74a2fdcfe1bbecc63047d419586e90714 100644
+--- a/lode/crates/lode-server/src/module/mod.rs
++++ b/lode/crates/lode-server/src/module/mod.rs
+@@ -15,7 +15,7 @@ use axum::Router;
+ use lode_core::{DepotId, ObjectId};
+ use lode_meta::{MetaError, Migration, Reads, WriteTx};
+ 
+-pub use ctx::{Auth, Blobs, Commits, Depots, Meta, ModuleCtx};
++pub use ctx::{Auth, Blobs, Commits, Depots, Meta, ModuleCtx, PsinaPeer, PsinaWork};
+ 
+ use crate::auth::Caller;
+ use crate::commit::{CommitCtx, CommittedCtx};
+diff --git a/lode/crates/lode-server/src/perm/eval.rs b/lode/crates/lode-server/src/perm/eval.rs
+index 6a77a029b88449fff5fd780fc2a016477d56fd56..5923f52a1fc861c7ad02f7cbc45ca4a02764b174 100644
+--- a/lode/crates/lode-server/src/perm/eval.rs
++++ b/lode/crates/lode-server/src/perm/eval.rs
+@@ -101,6 +101,20 @@ fn compile(rows: Vec<AclRow>, epoch: u64) -> RuleSet {
+ }
+ 
+ impl Permissions {
++    /// Evaluate an exact operation in the transaction which will record its effect.
++    /// A broken rule (including a deny) invalidates the entire decision.
++    pub(crate) fn in_transaction(
++        tx: &dyn Reads,
++        depot: DepotId,
++    ) -> lode_meta::Result<Option<Self>> {
++        let rows = tx.acl_for_depot(depot)?;
++        let count = rows.len();
++        let set = compile(rows, tx.access_epoch()?);
++        Ok((set.rules.len() == count).then(|| Self {
++            current: RwLock::new(Arc::new(set)),
++        }))
++    }
++
+     /// Loads the rules.
+     pub async fn load(meta: &MetaStore) -> lode_meta::Result<Self> {
+         let p = Self::default();
+diff --git a/lode/crates/lode-server/src/server.rs b/lode/crates/lode-server/src/server.rs
+index 4244ebfa4237ad390f62b91da460f2ca5055b9f5..8b5fc73c40b5ab115ff458e0c7c2700a3cb339a6 100644
+--- a/lode/crates/lode-server/src/server.rs
++++ b/lode/crates/lode-server/src/server.rs
+@@ -249,6 +249,11 @@ pub async fn reset_admin(config: &ServerConfig) -> Result<String, ServerError> {
+             else {
+                 return Ok(false);
+             };
++            if tx.psina_managed(admin.id)? {
++                return Err(lode_meta::MetaError::BadValue(
++                    "admin sign-in is managed by PSina".into(),
++                ));
++            }
+             tx.delete_tokens_of(admin.id)?;
+             tx.set_principal_disabled(admin.id, false)?;
+             let scopes = ScopeRegistry::core().all();
+@@ -335,6 +340,11 @@ async fn write_admin_password(
+             else {
+                 return Ok(false);
+             };
++            if tx.psina_managed(admin.id)? {
++                return Err(lode_meta::MetaError::BadValue(
++                    "admin sign-in is managed by PSina".into(),
++                ));
++            }
+             tx.set_password(admin.id, Some(&hash), change_by)?;
+             if reset {
+                 tx.delete_tokens_of(admin.id)?;
+diff --git a/lode/crates/lode-server/src/state.rs b/lode/crates/lode-server/src/state.rs
+index 1e6f2d220e3c10347d67e9ad517fa46141c8d0df..0ac73e05850b19dfa7259d03bb4e524be383e5cb 100644
+--- a/lode/crates/lode-server/src/state.rs
++++ b/lode/crates/lode-server/src/state.rs
+@@ -21,6 +21,7 @@ use crate::perm::Permissions;
+ #[derive(Clone)]
+ pub struct AppState {
+     inner: Arc<Inner>,
++    pub(crate) psina: Option<Arc<crate::auth::psina::Bridge>>,
+ }
+ 
+ struct Inner {
+@@ -93,6 +94,7 @@ impl AppState {
+         let chunked = ChunkedStore::new(blobs, config.limits.max_blob_size);
+         let blobs: Arc<dyn BlobStore> = Arc::new(chunked.clone());
+         let state = Self {
++            psina: crate::auth::psina::Bridge::from_env().map(Arc::new),
+             inner: Arc::new(Inner {
+                 meta,
+                 trees: TreeLoader::new(blobs.clone(), TREE_CACHE_ENTRIES),
+diff --git a/lode/docs/ARCHITECTURE.md b/lode/docs/ARCHITECTURE.md
+index 5bb7d3e78cd77091e0aa70e03a208f1925a3e60c..fd8b611c9c15adf79843dff8a703bf42b0423152 100644
+--- a/lode/docs/ARCHITECTURE.md
++++ b/lode/docs/ARCHITECTURE.md
+@@ -232,6 +232,32 @@ and ship their own migrations. Each step has an SQLite and a Postgres form
+ (`Migration::sql`, `Migration::postgres`; core files `NNNN_name.sql` and
+ `NNNN_name.postgres.sql`).
+ 
++**PSina policy (T244).** Core migration 10 stores one installation, exact
++principal bindings, the pilot roster, a token origin tied to its owner by foreign
++key, and revoked session IDs. It leaves local SSO and history intact. The optional
++product adapter and server run on a dedicated, trusted host. Keep loded on a
++private loopback listener. Never forward /_psina. Configure LODE_PSINA_INSTALLATION,
++LODE_PSINA_PORT (the adapter callback), and LODE_PSINA_KEY_FILE (absolute path,
++64 lowercase hex characters from 32 random bytes, owner only). Use independent
++keys and ports per installation. Protect the local listener from other users.
++
++POST /_psina requires direct loopback and the adapter bearer secret. Its commands
++identify a local token, link an existing user, apply a confirmed mode, exchange
++a linked subject for a short session and revoke a session. The adapter verifies
++OIDC and asks PSina over mTLS. A marked token only serves the identity endpoint
++after a fresh, nonce-bound authenticated callback. The callback never carries a
++bearer. An unavailable adapter or missing token marker denies managed access.
++A mode change is a policy transition on the upgraded schema. A schema downgrade
++requires a verified backup and reconciliation of credentials.
++
++**PSina work receipts (T245).** Shelves migration 2 records a unique request
++and decision, the digest binding the operation and identities, a receipt ID
++and an optional shelf ID. POST /_psina/work requires the private adapter
++credential and a deadline within five seconds. POST /_psina/receipt can only
++return a matching historical receipt. No file data is returned by this lookup.
++The shelf module receives request-scoped callers through ModuleCtx. It never
++issues a general agent token. Reconciliation uses the original pair of UUIDs.
++
+ **Postgres (T153).** `[database] kind = "postgres"` with `url` or `url_file` puts the same
+ schema in Postgres 14+: `BIGINT` for every integer, `BYTEA` for blobs, identity columns for
+ ids, `TEXT COLLATE "C"` so text orders by bytes as in SQLite (the path range queries rely on
+diff --git a/lode/docs/SPEC.md b/lode/docs/SPEC.md
+index ad9e330a54c51ad541b3f906ec0c9c6e4df28734..1d9f3f0dabc9a3bb79bc1f5a1537904693b5d138 100644
+--- a/lode/docs/SPEC.md
++++ b/lode/docs/SPEC.md
+@@ -235,6 +235,16 @@ caches on people's computers, and webhook payloads already sent.
+ 
+ ### 5.9 Single sign-on (0.2)
+ 
++**Optional PSina policy (T244).** Standalone is the default. A pilot covers the
++selected legacy users and their agents. Managed mode covers the installation,
++including administrators. Prepare local recovery and a verified inventory before
++confirming a transition. A protected principal cannot use a local password, a
++legacy SSO token or implicit creation to bypass the policy. Identity is the exact
++installation and subject paired with an existing user after both logins and
++consent. Changes of email never change the link. Transition invalidates affected
++tokens. Returning to standalone requires a fresh local login. An unavailable
++adapter never switches the policy.
++
+ - A server with `[oidc]` in `loded.toml` signs people in through an OpenID Connect provider
+   (Google, Microsoft Entra ID, Okta, Keycloak and others). The server is the OIDC client:
+   authorization code flow with PKCE; the ID token's signature (RS256 or ES256), issuer,
+@@ -289,6 +299,15 @@ caches on people's computers, and webhook payloads already sent.
+ 
+ ### 6.2 Shelves
+ 
++**PSina work (T245).** The local adapter may request one file at an exact
++revision or propose deleting that file in a new shelf for human review.
++The read returns the object ID, size and up to 64 KiB of content. Every request
++requires current read access on the exact depot, branch and path for the linked
++owner and any named agent. A proposal additionally requires that agent and the
++shelve scope. Submit is unavailable. The adapter checks the signed delegation
++online before calling the product. The server rechecks identities, ACLs and
++the deadline in the same transaction as the receipt and any new shelf.
++
+ - `lode shelve [-c <changelist>] -m <description>` uploads pending changes as a shelf and,
+   unless `--keep` is given, reverts them locally.
+ - `lode shelves`, `lode shelf show <id>`, `lode shelf diff <id>` inspect shelves of any user
