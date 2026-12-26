@@ -64,6 +64,20 @@ await withAdapters(async ({lab,db,owner,artist,product,subject,project,a,b,write
   const [one,two]=await Promise.all([lead('requests/apply',apply,202),lead('requests/apply',apply,202)]);
   assert.deepEqual(one,two);
   assert.equal((await counts()).requests,'2');
+  // Race the first commit with a duplicate on several distinct keys.
+  // A transient error on either call must fail the test, even if a retry
+  // could eventually find a receipt.
+  const commits=new Set([one.request_id]);
+  for(let n=0;n<4;n++) {
+    const body={...apply,...key()};
+    const [left,right]=await Promise.all([lead('requests/apply',body,202),lead('requests/apply',body,202)]);
+    assert.deepEqual(left,right);
+    assert.ok(!commits.has(left.request_id));
+    commits.add(left.request_id);
+    const saved=await counts();
+    assert.equal(Number(saved.receipts)-Number(before.receipts),commits.size);
+    assert.equal(Number(saved.requests)-Number(before.requests),2*commits.size);
+  }
   const conflict=await lead('requests/apply',{...apply,teams:['other']},409);
   assert.equal(conflict.reason,'idempotency_mismatch');
   const card=one.data.requests.find(r=>r.status==='review');
@@ -90,5 +104,5 @@ await withAdapters(async ({lab,db,owner,artist,product,subject,project,a,b,write
   await db.migrator.query("UPDATE psina.sessions SET mfa=clock_timestamp()-interval '5 minutes' WHERE principal_id=$1",[owner.id]);
   assert.equal((await lead('requests/deny',deny,403)).reason,'mfa_required');
   console.log(JSON.stringify({A08:'api',operations:Object.keys(schema.paths).length,concurrent:one.request_id,
-    denied:denied.request_id,hidden:'indistinguishable',pagination:'scoped',stale:409,previewWrites:0}));
+    concurrentPairs:commits.size,denied:denied.request_id,hidden:'indistinguishable',pagination:'scoped',stale:409,previewWrites:0}));
 });
