@@ -1,0 +1,370 @@
+diff --git a/desk/Cargo.lock b/desk/Cargo.lock
+index 84fbb9057437fff5e8a331f92ac17f0f3dda5289..afcc3e1ac599b2856805993f5b81a4d5d628a09e 100644
+--- a/desk/Cargo.lock
++++ b/desk/Cargo.lock
+@@ -3381,13 +3381,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-build"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ 
+ [[package]]
+ name = "lode-client"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "base64 0.22.1",
+  "blake3",
+@@ -3410,8 +3410,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-core"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "blake3",
+  "globset",
+@@ -3456,8 +3456,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-import"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "blake3",
+  "futures",
+@@ -3472,8 +3472,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-meta"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "bytes",
+  "futures",
+@@ -3489,8 +3489,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-checks"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "lode-core",
+@@ -3505,8 +3505,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-feed"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "lode-core",
+@@ -3520,8 +3520,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-locks"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "lode-core",
+@@ -3536,8 +3536,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-mcp"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "diffy",
+@@ -3554,8 +3554,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-shelves"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "base64 0.22.1",
+@@ -3574,8 +3574,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-validate"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "lode-core",
+@@ -3594,8 +3594,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-mod-webhooks"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "axum",
+  "futures",
+@@ -3617,8 +3617,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-ops"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "base64 0.22.1",
+  "clap",
+@@ -3643,8 +3643,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-proto"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "lode-core",
+  "serde",
+@@ -3654,8 +3654,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-server"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "argon2",
+  "async-trait",
+@@ -3697,8 +3697,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-store"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "async-trait",
+  "blake3",
+@@ -3719,8 +3719,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-testkit"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "assert_cmd",
+  "axum",
+@@ -3747,8 +3747,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-validate"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "lode-core",
+  "serde",
+@@ -3758,8 +3758,8 @@ dependencies = [
+ 
+ [[package]]
+ name = "lode-workspace"
+-version = "0.5.3"
+-source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.3#aaf2e236a5236a387f3dfecf7a47904d6d096126"
++version = "0.5.4"
++source = "git+https://github.com/hutler/Lode?tag=lode-v0.5.4#4beae06d2e43b2ebb720d4470fdaa0d449f22c64"
+ dependencies = [
+  "blake3",
+  "ignore",
+@@ -4574,7 +4574,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
+ dependencies = [
+  "libc",
+- "windows-sys 0.48.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -7636,7 +7636,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.48.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/desk/Cargo.toml b/desk/Cargo.toml
+index bcfb255ef1c0706fc9f69d0aecb7f693dbdb13aa..cea5afd440ebf069f9f9734ce134153e58e51f6a 100644
+--- a/desk/Cargo.toml
++++ b/desk/Cargo.toml
+@@ -93,9 +93,9 @@ embed-resource = "3"
+ [dependencies]
+ # The Lode core, at a pinned version (see "The core version" in README.md). Desk moves to a new
+ # core in its own change: set the same `rev` (or `tag`) on all six lines and run `cargo update`.
+-lode-client = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
+-lode-ops = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
+-lode-core = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
++lode-client = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
++lode-ops = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
++lode-core = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
+ base64 = "0.22"
+ futures = "0.3"
+ directories = "6"
+@@ -119,9 +119,9 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
+ [dev-dependencies]
+ i-slint-backend-testing = "=1.18.1"
+ png = "0.17"
+-lode-proto = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
+-lode-server = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
+-lode-testkit = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.3" }
++lode-proto = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
++lode-server = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
++lode-testkit = { git = "https://github.com/hutler/Lode", tag = "lode-v0.5.4" }
+ minisign = "0.10.0"
+ tempfile = "3"
+ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"] }
+diff --git a/desk/tests/psina.rs b/desk/tests/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..596033fd332b8f1514bac7e06198bb25c5b3e76b
+--- /dev/null
++++ b/desk/tests/psina.rs
+@@ -0,0 +1,107 @@
++//! T246. Run by the PSina integration lab, which owns both live gateways.
++//! Browser requests go only to its private control pipe, never the Desk log.
++#![forbid(unsafe_code)]
++#![allow(clippy::unwrap_used)]
++
++use std::io::{self, Write};
++use std::sync::Arc;
++
++use lode_desk::{app::next_step, desk::Desk};
++use lode_ops::output::{ProgressEvent, Ui};
++use serde_json::Value;
++
++struct Browser;
++
++fn signal(message: &str) {
++    println!("\nDESK_TEST {message}");
++    io::stdout().flush().unwrap();
++}
++
++fn receive() -> String {
++    let mut line = String::new();
++    assert!(io::stdin().read_line(&mut line).unwrap() > 0);
++    line.trim().to_owned()
++}
++
++impl Ui for Browser {
++    fn line(&self, _: &str) {}
++    fn warn(&self, _: &str) {}
++    fn progress(&self, _: &ProgressEvent<'_>) {}
++
++    fn open_url(&self, url: &str) -> bool {
++        signal(&format!("OPEN {url}"));
++        true
++    }
++}
++
++async fn login(desk: &Desk, server: &str, name: &str) {
++    let offer = desk.sso_offer(server.into()).await.unwrap();
++    assert_eq!(offer["label"], "PSina");
++    assert_eq!(offer["password_login"], false);
++    let account = desk.sign_in_sso(server.into()).await.unwrap();
++    assert_eq!(account["sso"], true);
++    assert_eq!(account["name"], name);
++}
++
++async fn current(desk: &Desk, server: &str) -> Value {
++    desk.signed_in(server.into()).await.unwrap()
++}
++
++#[tokio::test]
++#[ignore = "requires two live Lode gateways and the PSina browser test driver"]
++async fn psina_sessions() {
++    // All credentials belong to the isolated test. Desk never receives a
++    // password. The driver completes the browser handoff on another process.
++    let [(a, first), (b, second)]: [(String, String); 2] =
++        serde_json::from_str(&receive()).unwrap();
++    for origin in [&a, &b] {
++        let port = origin.strip_prefix("http://127.0.0.1:").unwrap();
++        assert!(port.parse::<u16>().unwrap() >= 1024);
++    }
++    assert_ne!(a, b);
++    assert_ne!(first, second);
++    let home = tempfile::tempdir().unwrap();
++    let cwd = home.path().to_str().unwrap().to_owned();
++    let open = || {
++        Desk::new(
++            home.path().to_owned(),
++            &home.path().join("app"),
++            Arc::new(Browser),
++        )
++        .with_config_dir(home.path().join("config"))
++    };
++    let desk = open();
++    assert!(current(&desk, &a).await.is_null());
++    login(&desk, &a, &first).await;
++    assert_eq!(desk.whoami(cwd.clone()).await.unwrap()["name"], first);
++    assert!(current(&desk, &b).await.is_null());
++    login(&desk, &b, &second).await;
++    drop(desk);
++
++    // Reopen the app with its persisted server selection and token files.
++    let desk = open();
++    assert_eq!(desk.whoami(cwd.clone()).await.unwrap()["name"], second);
++    assert_eq!(current(&desk, &a).await["name"], first);
++    assert_eq!(current(&desk, &b).await["name"], second);
++
++    signal("REVOKE");
++    assert_eq!(receive(), "READY");
++    let error = desk.whoami(cwd).await.unwrap_err();
++    assert_eq!(error.code, "unauthenticated");
++    assert_eq!(error.details["reason"], "reauthentication_required");
++    assert_eq!(error.details["source"], "psina");
++    assert!(next_step(&error.code).unwrap().contains("Sign in"));
++    assert!(current(&desk, &b).await.is_null());
++    assert_eq!(current(&desk, &a).await["name"], first);
++
++    signal("RESTORE");
++    assert_eq!(receive(), "READY");
++    assert!(current(&desk, &b).await.is_null());
++    login(&desk, &b, &second).await;
++    assert_eq!(desk.sign_out(a.clone()).await.unwrap()["revoked"], true);
++    assert!(current(&desk, &a).await.is_null());
++    assert_eq!(current(&desk, &b).await["name"], second);
++    assert_eq!(desk.sign_out(b.clone()).await.unwrap()["revoked"], true);
++    assert!(current(&desk, &b).await.is_null());
++    signal("DONE");
++}

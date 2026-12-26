@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {Adapter,createTransport} from '../examples/adapter/client.mjs';
+import {createTransport} from '../examples/adapter/client.mjs';
+import {activate,policy} from '../adapters/lode/policy.mjs';
 import {createSigner} from '../examples/adapter/proof.mjs';
 import {createClient} from '../examples/oidc/client.mjs';
 import {access} from './access-lab.mjs';
@@ -58,22 +59,23 @@ export function withLode(test) {
   return withAccounts(async lab => {
     const {db,base:issuer,ca} = lab;
     const owner = await enroll(lab,null,'owner');
-    const artist = await enroll(lab,owner,'artist');
+    const artists = {a:await enroll(lab,owner,'artist'),b:await enroll(lab,owner,'second')};
     const product = await enroll(lab,owner,'product');
-    const subject = artist.id, project = 'tide';
+    const project = 'tide';
     const created = await db.app.query('SELECT psina.create_project($1,$2,$3) AS ok',
       [owner.id,project,'Tide']);
     assert.equal(created.rows[0].ok,true);
     const clients = [];
     const sites = [];
-    const matrix = () => access(owner,'matrix',{project,subject});
     const tls = file => readFileSync(join(db.root,'tls',file+'.pem'));
 
     async function connect({
       name='a',installation='lode-sq',local_id='10',local_project='1',targets=defaults,
       redirectUri='https://127.0.0.1:8443/callback',
-      logoutUri=new URL('/backchannel',redirectUri).href,prove,
+      logoutUri=new URL('/backchannel',redirectUri).href,prove,adapter,
     }={}) {
+      const artist=artists[name],subject=artist.id;
+      const matrix=()=>access(owner,'matrix',{project,subject});
       assert.equal(typeof local_id,'string','Preserve the exact text of the Lode principal ID');
       const {fingerprint} = peer(lab,name);
       targets = targets.map(({object_type,object_id,operation}) => ({object_type,object_id,operation}));
@@ -87,15 +89,14 @@ export function withLode(test) {
 
       const {id,challenge} = await admin('begin-link',{},artist);
       // The product must perform a fresh local login after the challenge.
-      // Omitting prove is reserved for isolated PSina-side tests.
-      const actual = prove ? await prove() : local_id;
+      const actual = await prove();
       assert.ok(actual===local_id,'Lode authentication returned another principal');
       assert.equal((await send({action:'prove',id,challenge,local_id:actual,method:'interactive'})).ok,true);
       const report = await admin('report',{id},artist);
       assert.equal(report.status,'proven');
       assert.equal(report.local_id,local_id);
       await admin('consent',{id,local_id,accept:true},artist);
-      const linked = await send({action:'activate',id,local_id,receipt_id:randomUUID()});
+      const linked = await activate({adapter,send,id,local_id,subject,receipt_id:randomUUID()});
       assert.ok(linked.ok && linked.local_id===local_id && linked.link_id);
 
       const {client_id:clientId,client_secret:clientSecret} = lab.command('oidc-client','web',redirectUri,logoutUri);
@@ -121,8 +122,8 @@ export function withLode(test) {
         return {...result,subject:info.sub};
       }
 
-      const client = new Adapter({file:join(db.root,'lode-'+name+'.sqlite'),installation,
-        users:[local_id],post:send,verifyRecovery:async proof => proof==='lab-recovery',
+      const client = policy({adapter,send,file:join(db.root,'lode-'+name+'.sqlite'),installation,
+        users:[local_id],verifyRecovery:async proof => proof==='lab-recovery',
         accepts:row => row.local_project===local_project && targets.some(t => same(t,row)),
         authorize:row => row.local_id===local_id && row.principal_id===subject && row.project_id===project});
       clients.push(client);
@@ -139,8 +140,6 @@ export function withLode(test) {
         await admin('mode',{inventory_id,mode,pilot:mode==='pilot'?[local_id]:[],confirm:true});
         assert.equal((await sync()).mode,mode);
       }
-      await setMode('pilot');
-      await setMode('managed');
 
       // One profile per target makes revoking one operation unambiguous.
       const issued = new Map();
@@ -211,7 +210,7 @@ export function withLode(test) {
     }
 
     try {
-      return await test({lab,db,owner,artist,product,subject,project,connect,matrix});
+      return await test({lab,db,owner,artists,product,project,connect});
     } finally {
       for (const client of clients) client.close();
     }

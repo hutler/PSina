@@ -1,0 +1,302 @@
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeCommand.cpp b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeCommand.cpp
+index fe1a905c08ed6e367986b0d2060c6deeca948759..a275c731e066600cf7e5b58ecff3a969b4e397d6 100644
+--- a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeCommand.cpp
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeCommand.cpp
+@@ -169,7 +169,7 @@ void FLodeCommand::AddFailure(const FLodeResult& Result)
+ 	{
+ 		Text += FString::Printf(TEXT(" Files: %s."), *FString::Join(Result.Error.Paths, TEXT(", ")));
+ 	}
+-	if (!Code.IsEmpty() && Result.Error.Message.Len() > 0 && !Text.Contains(Result.Error.Message))
++	if (Result.Outcome != ELodeOutcome::Auth && !Code.IsEmpty() && Result.Error.Message.Len() > 0 && !Text.Contains(Result.Error.Message))
+ 	{
+ 		Text += FString::Printf(TEXT(" (lode: %s)"), *Result.Error.Message);
+ 	}
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.cpp b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.cpp
+index 9886c9bde90d63c5a703cda82b2904ffae6ce48b..aece6e081d31ef966dc464367e652315d0fcfa0c 100644
+--- a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.cpp
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.cpp
+@@ -325,6 +325,22 @@ FString LodeWorkers::MakeChangelistName(const FString& Description, const TArray
+ // Connect (unreal T03)
+ // ---------------------------------------------------------------------------------------------
+ 
++bool LodeWorkers::ReadIdentity(const FLodeResult& Result, FLodeWorkspaceInfo& Info)
++{
++	FString Server, Name, Kind;
++	TArray<FString> Scopes;
++	const bool bValid = Result.IsOk()
++		&& Result.Json->TryGetStringField(LodeJson::Server, Server) && !Server.IsEmpty()
++		&& Result.Json->TryGetStringField(LodeJson::Name, Name) && !Name.IsEmpty()
++		&& Result.Json->TryGetStringField(LodeJson::Kind, Kind) && (Kind == TEXT("user") || Kind == TEXT("agent"))
++		&& Result.Json->TryGetStringArrayField(LodeJson::Scopes, Scopes);
++	Info.Server = bValid ? MoveTemp(Server) : FString();
++	Info.UserName = bValid ? MoveTemp(Name) : FString();
++	Info.UserKind = bValid ? MoveTemp(Kind) : FString();
++	Info.Scopes = bValid ? MoveTemp(Scopes) : TArray<FString>();
++	return bValid;
++}
++
+ namespace
+ {
+ 	class FConnectWorker : public ILodeWorker
+@@ -384,21 +400,20 @@ namespace
+ 
+ 			// Server and user.
+ 			const FLodeResult WhoAmI = Command.Run({ TEXT("whoami") }, /*bReportFailure*/ false);
+-			if (WhoAmI.IsOk())
++			bSignedIn = LodeWorkers::ReadIdentity(WhoAmI, Info);
++			if (!bSignedIn && WhoAmI.IsOk())
+ 			{
+-				WhoAmI.Json->TryGetStringField(LodeJson::Server, Info.Server);
+-				WhoAmI.Json->TryGetStringField(LodeJson::Name, Info.UserName);
+-				WhoAmI.Json->TryGetStringField(LodeJson::Kind, Info.UserKind);
+-				WhoAmI.Json->TryGetStringArrayField(LodeJson::Scopes, Info.Scopes);
+-				bSignedIn = true;
++				Problem = TEXT("The Lode client returned an incomplete identity. Check the client version.");
++				Command.ErrorMessages.Add(FText::FromString(Problem));
++				return false;
+ 			}
+ 			else if (WhoAmI.Outcome == ELodeOutcome::Auth)
+ 			{
+-				Problem = TEXT("You are not signed in to the Lode server. Sign in below with a token or your password, or run `lode login` in a terminal.");
++				Problem = TEXT("Sign in again from the Lode settings or run `lode login --sso` in a terminal.");
+ 				Command.ErrorMessages.Add(FText::FromString(Problem));
+ 				return false;
+ 			}
+-			else
++			else if (!bSignedIn)
+ 			{
+ 				Problem = WhoAmI.Describe();
+ 				Command.AddFailure(WhoAmI);
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.h b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.h
+index ee26a2d4fb1514b12d79289b3deefbc4e2dccaa8..a29683160935a8b3d0d11b19e82a5e43329aeb24 100644
+--- a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.h
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeOperations.h
+@@ -76,6 +76,9 @@ namespace LodeWorkers
+ 	/** Registers every worker with the provider. */
+ 	void RegisterAll(FLodeProvider& Provider);
+ 
++	/** Replace the entire identity on every whoami result, including a revoked session. */
++	bool ReadIdentity(const FLodeResult& Result, FLodeWorkspaceInfo& Info);
++
+ 	/** Smallest lode version the plugin works with (it needs status --remote, cat -o and --paths-from). */
+ 	inline constexpr int32 MinimumVersion[3] = { 0, 2, 0 };
+ 	/** Server API version the plugin speaks (`lode --version` "api"). */
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeProvider.cpp b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeProvider.cpp
+index 465b61892477e5c2fafa9956ec37d2f8725d2dbf..3913008d6fdfec6e9848ec0ae4ac135f6be60899 100644
+--- a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeProvider.cpp
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeProvider.cpp
+@@ -111,6 +111,7 @@ void FLodeProvider::Close()
+ 	StateCache.Empty();
+ 	ChangelistsStateCache.Empty();
+ 	LastAsked.Empty();
++	Workspace = FLodeWorkspaceInfo();
+ 	bSignedIn = false;
+ 	bEnabled = false;
+ }
+@@ -191,16 +192,19 @@ FString FLodeProvider::GetTempDirectory() const
+ 
+ void FLodeProvider::ApplyWorkspace(const FLodeWorkspaceInfo& Info, bool bInLodeFound, bool bInWorkspaceFound, bool bInSignedIn, const FString& InProblem)
+ {
+-	const FString OldRoot = Workspace.Root;
++	const bool bIdentityChanged = Workspace.Server != Info.Server || Workspace.UserName != Info.UserName
++		|| Workspace.UserKind != Info.UserKind || Workspace.Scopes != Info.Scopes;
++	const bool bRootChanged = !Workspace.Root.IsEmpty() && Workspace.Root != Info.Root;
+ 	Workspace = Info;
+ 	bLodeFound = bInLodeFound;
+ 	bWorkspaceFound = bInWorkspaceFound;
+ 	bSignedIn = bInSignedIn;
+ 	Problem = InProblem;
+-	if (!OldRoot.IsEmpty() && OldRoot != Workspace.Root)
++	if (bRootChanged || bIdentityChanged)
+ 	{
+ 		StateCache.Empty();
+ 		ChangelistsStateCache.Empty();
++		LastAsked.Empty();
+ 	}
+ 	NextServerRefresh = 0.0;
+ }
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeRunner.cpp b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeRunner.cpp
+index 06051269f7ed7fd352a0b44233c305de38cca0b0..67e09106c60731471fbe57b1b2a719258942b297 100644
+--- a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeRunner.cpp
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/LodeRunner.cpp
+@@ -65,7 +65,7 @@ FString FLodeResult::Describe() const
+ 	}
+ 	if (Outcome == ELodeOutcome::Auth && Error.Code == LodeErrorCode::Unauthenticated)
+ 	{
+-		Text += TEXT(" Sign in from the Lode revision control settings, or run `lode login` in a terminal.");
++		return TEXT("Sign in again from the Lode settings or run `lode login --sso` in a terminal.");
+ 	}
+ 	else if (Outcome == ELodeOutcome::Network)
+ 	{
+@@ -491,7 +491,11 @@ FLodeResult FLodeRunner::RunProcess(const TArray<FString>& Arguments, const FLod
+ 	Result = ParseOutput(ExitCode, StdOut, StdErr);
+ 	Result.Seconds = FPlatformTime::Seconds() - Start;
+ 	UE_LOG(LogLodeSourceControl, Verbose, TEXT("lode %s: exit %d in %.3fs"), Invocation.Args.Num() > 0 ? *Invocation.Args[0] : TEXT(""), ExitCode, Result.Seconds);
+-	if (!Result.IsOk())
++	if (Result.Outcome == ELodeOutcome::Auth)
++	{
++		UE_LOG(LogLodeSourceControl, Log, TEXT("Lode refused authentication or permission (exit 3)."));
++	}
++	else if (!Result.IsOk())
+ 	{
+ 		UE_LOG(LogLodeSourceControl, Log, TEXT("lode %s failed: [%s] %s"), *JoinForLog(Invocation.Args), *Result.Error.Code, *Result.Describe());
+ 	}
+diff --git a/unreal/LodeSourceControl/Source/LodeSourceControl/Private/Tests/LodeIdentityTests.cpp b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/Tests/LodeIdentityTests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7c530c979bd73095985c77522224f4e5f1baba1
+--- /dev/null
++++ b/unreal/LodeSourceControl/Source/LodeSourceControl/Private/Tests/LodeIdentityTests.cpp
+@@ -0,0 +1,132 @@
++// Copyright SimpleDevOps contributors. Licensed under Apache-2.0.
++
++#if WITH_DEV_AUTOMATION_TESTS
++
++#include "LodeTestHelpers.h"
++
++#include "HAL/PlatformMisc.h"
++#include "Misc/ScopeExit.h"
++#include "Misc/App.h"
++#include "LodeJsonFields.h"
++#include "LodeLog.h"
++#include "LodeOperations.h"
++#include "LodeProvider.h"
++
++namespace
++{
++	// A dedicated unattended editor gets three disposable CLI profiles. The plugin
++	// only sees profile directory names. Credentials stay with the real CLI.
++	class FLodeIdentitySequence final : public IAutomationLatentCommand
++	{
++	public:
++		FLodeIdentitySequence(FAutomationTestBase& InTest, const TSharedPtr<FJsonObject>& Fixture)
++			: Test(InTest)
++		{
++			Executable = Fixture->GetStringField(TEXT("lode"));
++			Homes = { Fixture->GetStringField(TEXT("first")), Fixture->GetStringField(TEXT("second")),
++				Fixture->GetStringField(TEXT("revoked")), Fixture->GetStringField(TEXT("first")) };
++			Servers = { Fixture->GetStringField(TEXT("serverA")), Fixture->GetStringField(TEXT("serverB")),
++				FString(), Fixture->GetStringField(TEXT("serverA")) };
++			Names = { TEXT("artist"), TEXT("artist-pg"), TEXT(""), TEXT("artist") };
++		}
++
++		virtual bool Update() override
++		{
++			if (!Pending.IsValid())
++			{
++				FLodeRunnerConfig Config;
++				Config.Executable = Executable;
++				Config.WorkingDirectory = Homes[Step];
++				Pending = Async(EAsyncExecution::Thread, [Config]()
++				{
++					const FString Previous = FPlatformMisc::GetEnvironmentVariable(TEXT("LODE_CONFIG_DIR"));
++					ON_SCOPE_EXIT { FPlatformMisc::SetEnvironmentVar(TEXT("LODE_CONFIG_DIR"), *Previous); };
++					FPlatformMisc::SetEnvironmentVar(TEXT("LODE_CONFIG_DIR"), *Config.WorkingDirectory);
++					FLodeInvocation Call{ TEXT("whoami") };
++					Call.TimeoutSeconds = 25.0;
++					return FLodeRunner(Config).Run(Call);
++				});
++				return false;
++			}
++			if (!Pending.IsReady())
++			{
++				return false;
++			}
++
++			const FLodeResult Result = Pending.Get();
++			Pending = TFuture<FLodeResult>();
++			FLodeWorkspaceInfo Info = Provider.GetWorkspace();
++			const bool bValid = LodeWorkers::ReadIdentity(Result, Info);
++			// Identity verification does not require checking out a depot.
++			Provider.ApplyWorkspace(Info, true, false, bValid, bValid ? FString() : Result.Describe());
++			const bool bRevoked = Step == 2;
++			Test.TestEqual(TEXT("CLI outcome"), Result.Outcome, bRevoked ? ELodeOutcome::Auth : ELodeOutcome::Success);
++			Test.TestEqual(TEXT("CLI exit code"), Result.ExitCode, bRevoked ? 3 : 0);
++			Test.TestEqual(TEXT("signed in"), Provider.IsSignedIn(), !bRevoked);
++			Test.TestEqual(TEXT("visible account"), Provider.GetStatus().FindRef(ISourceControlProvider::EStatus::User), Names[Step]);
++			Info.Server.RemoveFromEnd(TEXT("/"));
++			Test.TestEqual(TEXT("matching server"), Info.Server, Servers[Step]);
++			if (bRevoked)
++			{
++				Test.TestTrue(TEXT("authentication required"), Result.HasCode(LodeErrorCode::Unauthenticated));
++				Test.TestTrue(TEXT("ready to sign in again"), Provider.GetProblem().Contains(TEXT("Sign in")));
++				Test.TestTrue(TEXT("no stale privileges"), Info.UserKind.IsEmpty() && Info.Scopes.IsEmpty());
++				Test.TestFalse(TEXT("old account removed"), Provider.GetStatusText().ToString().Contains(TEXT("artist")));
++			}
++			else
++			{
++				Test.TestEqual(TEXT("human account"), Info.UserKind, TEXT("user"));
++				Test.TestTrue(TEXT("read scope only"), Info.Scopes == TArray<FString>{ TEXT("read") });
++			}
++			if (++Step == Homes.Num())
++			{
++				UE_LOG(LogLodeSourceControl, Display, TEXT("Lode identity sequence completed: two profiles, revocation, reconnect."));
++				return true;
++			}
++			return false;
++		}
++
++	private:
++		FAutomationTestBase& Test;
++		FLodeProvider Provider;
++		TFuture<FLodeResult> Pending;
++		FString Executable;
++		TArray<FString> Homes;
++		TArray<FString> Servers;
++		TArray<FString> Names;
++		int32 Step = 0;
++	};
++}
++
++IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLodeIdentityTest, "Lode.Identity.ProfileSwitch", LODE_TEST_FLAGS)
++bool FLodeIdentityTest::RunTest(const FString& Parameters)
++{
++	const FString File = FPlatformMisc::GetEnvironmentVariable(TEXT("LODE_UNREAL_PROFILES"));
++	if (File.IsEmpty())
++	{
++		AddInfo(TEXT("Skipped: LODE_UNREAL_PROFILES is not set."));
++		return true;
++	}
++	FString Text;
++	TSharedPtr<FJsonObject> Fixture;
++	if (!FApp::IsUnattended() || !FFileHelper::LoadFileToString(Text, *File)
++		|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Fixture) || !Fixture.IsValid()
++		|| !FPaths::FileExists(Fixture->GetStringField(TEXT("lode"))))
++	{
++		AddError(TEXT("Run this test in an unattended editor with an isolated profile fixture."));
++		return false;
++	}
++	for (const TCHAR* Key : { TEXT("first"), TEXT("second"), TEXT("revoked") })
++	{
++		const FString Home = Fixture->GetStringField(Key);
++		if (Home.IsEmpty() || FPaths::IsRelative(Home) || !FPaths::DirectoryExists(Home))
++		{
++			AddError(TEXT("An isolated CLI profile directory is missing."));
++			return false;
++		}
++	}
++	AddCommand(new FLodeIdentitySequence(*this, Fixture));
++	return true;
++}
++
++#endif
+diff --git a/unreal/README.md b/unreal/README.md
+index 14e7d3c80aad6f055f06ccc386ccd9f1c56b1021..aa2d86b4fcb2fa1ab57420bee6bf25b10f84144f 100644
+--- a/unreal/README.md
++++ b/unreal/README.md
+@@ -14,3 +14,16 @@ Layout:
+ - `LodeSourceControl/Tests/FakeLode/`: a fake `lode` for the automation tests, with answers recorded from a real server.
+ - `LodeSourceControl/Tests/E2E/`: starts a real Lode server for the end-to-end tests.
+ - `Scripts/`: `BuildPlugin` (zip per engine version) and `RunTests` (automation tests, optionally end-to-end).
++
++## Testing identity changes
++
++Use the T12 source build for this check. The released ZIP predates the change.
++Run Scripts/BuildPlugin.ps1 with a 5.8 engine. In the integration lab, set
++UE_ROOT to the engine directory containing Engine and LODE_UNREAL_PLUGIN to
++the unzipped plugin directory containing Binaries. Run the PSina Lode lab
++with RUN_UE=1. It starts an unattended editor with a temporary host project
++and runs Lode.Identity.ProfileSwitch. The test drives the installed command
++with two independent client profiles and a revoked session. It checks the
++displayed user, cleared scopes, sign-in guidance and reconnection. It never
++needs an identity provider password. A normal test run without the lab fixture
++does not exercise the live identity sequence.

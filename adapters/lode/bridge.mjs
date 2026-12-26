@@ -30,6 +30,11 @@ export function close(server) {
   return new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});
 }
 const hash=value=>createHash('sha256').update(value).digest('hex');
+function principalNumber(id) {
+  const n=Number(id);
+  requireValid(Number.isSafeInteger(n) && n>0 && String(n)===id);
+  return n;
+}
 const who='/api/v1/auth/whoami';
 export function bridge({installation,port,secret}) {
   requireValid(/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(installation) &&
@@ -82,11 +87,11 @@ export function bridge({installation,port,secret}) {
     return String(principal_id);
   }
   async function link(principal,subject) {
-    requireValid((await internal({action:'link',principal_id:Number(principal),subject})).ok);
+    requireValid((await internal({action:'link',principal_id:principalNumber(principal),subject})).ok);
   }
   async function mode(mode,pilot=[]) {
     invalidate();
-    requireValid((await internal({action:'mode',mode,pilot:pilot.map(Number)})).ok);
+    requireValid((await internal({action:'mode',mode,pilot:pilot.map(principalNumber)})).ok);
   }
   async function signIn({rp,client,local_id,project,loginTarget,send},login) {
     const {claims,accessToken}=login;
@@ -149,7 +154,8 @@ export function bridge({installation,port,secret}) {
     async read(token,target,selection) {
       const id=tokens.get(hash(token)),s=sessions.get(id);
       const expires_at_ms=Date.now()+5000;
-      requireValid(s && target.operation==='revision.read' && await s.check() && await s.check(target) &&
+      requireValid(s && target.operation==='revision.read' &&
+        (await call(who,token)).token_id===s.tokenId && await s.check(target) &&
         sessions.get(id)===s && Date.now()<Math.min(s.expires,expires_at_ms));
       return call('/_psina/work',secret,{...selection,subject:s.subject,agent:null,
         operation:'revision.read',request_id:randomUUID(),decision_id:randomUUID(),

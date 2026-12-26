@@ -40,7 +40,7 @@ export async function follow(server,address) {
   assert.ok(done.status===200 && (await done.text()).includes('Signed in'));
 }
 
-export function profile(server,db) {
+export function profile(server,db,open=url=>follow(server,url)) {
   const home = mkdtempSync(join(db.root,'lode-cli-'));
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([k])=>/^(path|home|userprofile|systemroot|windir|comspec|temp|tmp|tmpdir|pathext)$/i.test(k)));
@@ -55,7 +55,7 @@ export function profile(server,db) {
     const lines = createInterface({input:child.stderr,crlfDelay:Infinity});
     lines.on('line',line=>{
       if (args[0]==='login' && !browser && line.trim().startsWith(server.origin+'/')) {
-        browser = follow(server,line.trim()).then(()=>true,()=>{
+        browser = open(line.trim()).then(()=>true,()=>{
           child.kill();
           return false;
         });

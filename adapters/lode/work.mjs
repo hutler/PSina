@@ -23,7 +23,8 @@ export function scope({adapter,installation,project,send,objects,executors}) {
   async function reconcile(ref) {
     const {decision_id,request_id}=ref;
     const ids={decision_id,request_id};
-    return report(ids,await adapter.receipt(ids));
+    const receipt=await report(ids,await adapter.receipt(ids));
+    return {...receipt,receiptOnly:true};
   }
   async function run({operation,selection,proof,continuation,prepare}) {
     check(['revision.read','shelf.propose'].includes(operation));
@@ -40,7 +41,7 @@ export function scope({adapter,installation,project,send,objects,executors}) {
     check(d.ok===true && same(d.payload,payload) && d.kind==='agent' && d.owner_id===agent.owner &&
       d.generation===payload.generation && d.ttl_ms>0 && d.ttl_ms<=5000 && d.decision_id);
     const ref={request_id,decision_id:d.decision_id};
-    let sent=false;
+    let sent=false,result;
     try {
       // Only a bounded, side-effect-free preparation fits in this adapter.
       // Refresh immediately before handing work to Lode, even for one use.
@@ -56,9 +57,8 @@ export function scope({adapter,installation,project,send,objects,executors}) {
       const expires_at_ms=began+live.ttl_ms;
       check(Date.now()>=began && Date.now()<expires_at_ms);
       sent=true;
-      const result=await adapter.work({...ref,...target,operation,expires_at_ms,
+      result=await adapter.work({...ref,...target,operation,expires_at_ms,
         subject:d.owner_id,agent:agent.name});
-      return await report(ref,result);
     } catch(error) {
       // A transport failure may conceal a committed shelf. Never try to
       // create a fresh one. Reconcile only the original decision and ID.
@@ -68,6 +68,13 @@ export function scope({adapter,installation,project,send,objects,executors}) {
       }
       await send({action:'machine-result',...ref,outcome:'cancelled',receipt_id:randomUUID()});
       throw error;
+    }
+    // Delivery can fail after commit, even with a definite HTTP denial.
+    // No failure in this block may turn the recorded effect into cancellation.
+    try {return await report(ref,result);}
+    catch {
+      try {return await report(ref,result);}
+      catch {throw Object.assign(new Error('Receipt pending'),{ref});}
     }
   }
   return {run,reconcile,read};

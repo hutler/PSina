@@ -1,2 +1,2 @@
-# Empty context lines in unified diffs consist of a single space.
-*.patch text eol=lf whitespace=-blank-at-eol
+# Unified diff context prefixes a space before blank or tab-indented lines.
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
