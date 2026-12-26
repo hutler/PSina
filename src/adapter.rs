@@ -3,10 +3,30 @@
 use crate::database;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio_postgres::Config;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Mutex;
+use tokio_postgres::{Client, Config};
+
+// One pool per adapter listener. Only the single-statement "check" RPC may
+// reuse these sessions. No login, receipt or operator SQL ever runs on them.
+pub struct AdapterDb {
+    config: Config,
+    next: AtomicUsize,
+    decisions: [Mutex<Option<Client>>; 4],
+}
+
+impl AdapterDb {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            next: AtomicUsize::new(0),
+            decisions: Default::default(),
+        }
+    }
+}
 
 pub async fn dispatch(
-    db: &Config,
+    db: &AdapterDb,
     id: &str,
     fingerprint: &str,
     mut body: Value,
@@ -32,7 +52,18 @@ pub async fn dispatch(
         let token = token.as_str().filter(|s| s.len() == 43).ok_or(())?;
         hash = Some(Sha256::digest(token.as_bytes()).to_vec());
     }
-    let client = database::open(db).await.map_err(|_| ())?;
+    let mut slot = if hash.is_some() {
+        let n = db.next.fetch_add(1, Ordering::Relaxed) % db.decisions.len();
+        Some(db.decisions[n].lock().await)
+    } else {
+        None
+    };
+    // Return the backend only on success. A cancellation or disconnect drops
+    // this client and fails closed without replaying the interrupted request.
+    let client = match slot.as_mut().and_then(|s| s.take()) {
+        Some(client) if !client.is_closed() => client,
+        _ => database::open(&db.config).await.map_err(|_| ())?,
+    };
     let json = body.to_string();
     let row = if machine
         && body["action"]
@@ -61,6 +92,9 @@ pub async fn dispatch(
             .await
     }
     .map_err(|_| ())?;
+    if let Some(mut slot) = slot {
+        *slot = Some(client);
+    }
     let value = row
         .try_get::<_, Option<&str>>(0)
         .map_err(|_| ())?

@@ -4,6 +4,7 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {request} from 'node:https';
 import {networkInterfaces} from 'node:os';
 import {join} from 'node:path';
+import {createSecureContext} from 'node:tls';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createClient} from '../../examples/oidc/client.mjs';
 import {privatePath} from '../operations/operator.mjs';
@@ -17,20 +18,27 @@ function totp(seed){
 }
 function fetchLocal(url,tls,headers,body){
   return new Promise((ok,fail)=>{
+    const begin=performance.now();
+    let handshake,flushed;
     const req=request(url,{...tls,minVersion:'TLSv1.3',rejectUnauthorized:true,agent:false,
-      signal:AbortSignal.timeout(20000),method:body?'POST':'GET',
+      signal:AbortSignal.timeout(35000),method:body?'POST':'GET',
       headers:{'User-Agent':'PSina-load',...(body?{'Content-Type':'application/json'}:{}),...headers}},
       async res=>{
         try{
+          const response=performance.now();
           let data='';
           res.setEncoding('utf8');
           for await(const part of res){
             data+=part;
             check(data.length<8*1024*1024,'response_too_large');
           }
-          ok({status:res.statusCode,headers:res.headers,body:body?JSON.parse(data):null});
+          const timing=handshake && flushed && flushed<=response?
+            {connectMs:handshake-begin,responseWaitMs:response-flushed}:undefined;
+          ok({status:res.statusCode,headers:res.headers,body:body?JSON.parse(data):null,timing});
         }catch(e){fail(e)}
       });
+    req.once('socket',socket=>socket.once('secureConnect',()=>{handshake=performance.now()}));
+    req.once('finish',()=>{flushed=performance.now()});
     req.once('error',fail);
     req.end(body?JSON.stringify(body):undefined);
   });
@@ -63,7 +71,11 @@ export async function generate(c){
     t.caSha256===sha(ca) && t.peerSha256===sha(cert) && t.seeds.length===scale.people,'wrong_lab');
   if(!localRun)await independent(t);
   const rp=await createClient({issuer,clientId,clientSecret,redirectUri,ca});
-  const adapter=body=>fetchLocal(t.adapter+'/adapter/load',{ca,cert,key},{},{...body,schema_version:1});
+  // Parse static certificates once. Every request still has a fresh TCP socket
+  // and a full authenticated TLS handshake. The mTLS server forbids resumption.
+  const publicTls={secureContext:createSecureContext({ca,minVersion:'TLSv1.3'})};
+  const peerTls={secureContext:createSecureContext({ca,cert,key,minVersion:'TLSv1.3'})};
+  const adapter=body=>fetchLocal(t.adapter+'/adapter/load',peerTls,{},{...body,schema_version:1});
   async function snapshot(){
     const {status,body:s}=await adapter({action:'snapshot'});
     check(status===200 && s.snapshot===true && s.mode==='managed' && s.installation==='load' &&
@@ -88,17 +100,17 @@ export async function generate(c){
   const assets=new Map(Array.from({length:10},(_,i)=>['asset'+i,Buffer.from('fixture '+i)]));
   const pool=[];
   async function login(i){
-    const res=await fetchLocal(issuer+'/auth/login',{ca},{Origin:issuer,'X-PSina':'1'},
+    const res=await fetchLocal(issuer+'/auth/login',publicTls,{Origin:issuer,'X-PSina':'1'},
       {login:'person'+i,password:t.password,code:totp(t.seeds[i])});
     const cookie=res.headers['set-cookie']?.[0]?.split(';')[0];
     const valid=exact(res.body,'csrf') && /^[\w-]{43}$/.test(res.body.csrf) &&
       /^__Host-psina=[\w-]{43}$/.test(cookie);
-    return {status:res.status,cookie,ok:res.status===200 && valid,leak:!valid &&
+    return {status:res.status,timing:res.timing,cookie,ok:res.status===200 && valid,leak:!valid &&
       !(exact(res.body,'error') && res.body.error==='denied' && !cookie)};
   }
   async function exchange(i,cookie){
     const attempt=await rp.start();
-    const res=await fetchLocal(attempt.url,{ca},{Cookie:cookie});
+    const res=await fetchLocal(attempt.url,publicTls,{Cookie:cookie});
     check([302,303].includes(res.status),'authorize_failed');
     const {claims,accessToken}=await rp.finish(attempt,res.headers.location);
     check(claims.sub==='person'+i,'wrong_identity');
@@ -115,7 +127,7 @@ export async function generate(c){
         {project_id:'project'+((i+1)%20)}];
       Object.assign(fields,variants[Math.floor(index/5)%variants.length]);
     }
-    const {status,body:r}=await adapter({action:'check',access_token:accessToken,...fields,...cursor});
+    const {status,body:r,timing}=await adapter({action:'check',access_token:accessToken,...fields,...cursor});
     const allowed=r?.allowed===true;
     const shape=exact(r,'allowed,generation,read,sequence,ttl_ms');
     const valid=shape && status===200 && r.generation===cursor.generation && r.sequence===cursor.sequence &&
@@ -126,7 +138,7 @@ export async function generate(c){
       fields.project_id==='project'+(i%20) && assets.get(fields.object_id);
     const effect=Buffer.isBuffer(data) && data.length>0;
     const expected=!negative && !withdrawn;
-    return {status,allowed,effect,ok:valid && expected===allowed && expected===effect,
+    return {status,timing,allowed,effect,ok:valid && expected===allowed && expected===effect,
       leak:!shape && !(exact(r,'error') && r.error==='denied')};
   }
   const first=await login(0);
@@ -134,24 +146,28 @@ export async function generate(c){
   await exchange(0,first.cookie);
   check((await decide(0,pool[0])).ok && (await decide(4,pool[0])).ok,'initial_decision_failed');
   const p=profiles[mode],totalMs=(p.duration+p.warmup)*1000;
+  const reserved=1+Math.ceil((p.duration+p.warmup)*p.logins/p.rotate);
+  const recurring=scale.people-reserved;
+  check(recurring/p.logins>=45,'insufficient_totp_accounts');
   const samples=stream(join(c.out,'samples.ndjson')),inFlight=new Set();
   const start=Date.now(),clock=performance.now();
   let oidcErrors=0;
-  async function sample(kind,index,full){
+  async function sample(kind,index,busy){
     const begin=performance.now(),atMs=begin-clock;
-    const i=index%p.rotate===0?1+index/p.rotate:750+index%250;
+    const i=index%p.rotate===0?1+index/p.rotate:reserved+index%recurring;
     let r;
     try{
-      if(full)r={status:-1,ok:false};
+      if(busy>=96)r={status:-1,ok:false};
       else if(kind==='login')r=await login(i);
       else{
         const users=pool.filter(x=>begin-x.issued<240000);
         r=users.length?await decide(index,users[index%users.length]):{status:-2,ok:false};
       }
-    }catch{r={status:0,ok:false}}
+    }catch(e){r={status:0,ok:false,timeout:e.code==='ABORT_ERR' || e.code==='ETIMEDOUT'}}
     const latencyMs=performance.now()-begin;
     // Allow-list fields. No raw response, cookie, identity, code or token goes to disk.
     samples.add({kind,index,atMs,latencyMs,status:r.status,ok:r.ok===true,leak:!!r.leak,
+      busy,timeout:!!r.timeout,...r.timing,
       expected:kind==='decision'?index%5!==4:true,
       allowed:r.allowed,effect:r.effect});
     if(kind==='login' && index%p.rotate===0 && r.ok){
@@ -160,7 +176,7 @@ export async function generate(c){
   }
   let writeError;
   function launch(kind,index){
-    const task=sample(kind,index,inFlight.size>=96)
+    const task=sample(kind,index,inFlight.size)
       .catch(e=>{writeError=e}).finally(()=>inFlight.delete(task));
     inFlight.add(task);
   }

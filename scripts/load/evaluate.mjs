@@ -28,16 +28,19 @@ export async function evaluate(nodeDir,generatorDir,output){
   check(Object.hasOwn(profiles,mode) && mode===r.mode && runId===r.runId &&
     binarySha256===r.binarySha256 && /^[a-f0-9]{64}$/.test(binarySha256),'inconsistent_lab');
   check(Object.entries(scale).every(([k,v])=>n.counts[k]===v),'inconsistent_scale');
-  const times={},durations={},indices={},delays=[];
+  const times={},durations={},indices={},delays=[],phases={};
   const total=p.duration+p.warmup;
   for(const [kind,rate] of [['decision',p.decisions],['login',p.logins]]){
     times[kind]=[];
     durations[kind]=[];
+    phases[kind]={connectMs:[],responseWaitMs:[]};
     indices[kind]=new Uint8Array(total*rate);
   }
   let errors=0,warmupErrors=0,falseAllows=0,leaks=0,completed=0,allLogins=0;
   let expectedAllows=0,expectedDenials=0,actualAllows=0,actualDenials=0;
-  let transportErrors=0,skipped=0,lateStarts=0;
+  let transportErrors=0,skipped=0,lateStarts=0,timeouts=0,atCapacity=0,noSession=0;
+  let peakBusy=0;
+  const statuses={login:{},decision:{}};
   for await(const sample of lines(join(generatorDir,'samples.ndjson'))){
     const {index,kind,latencyMs,atMs,ok,status,allowed,effect,leak}=sample;
     const decision=kind==='decision';
@@ -56,9 +59,17 @@ export async function evaluate(nodeDir,generatorDir,output){
     if(decision && !expected && (allowed || effect))falseAllows++;
     if(!decision && valid)allLogins++;
     if(status<0)skipped++;
+    if(status===-1)atCapacity++;
+    if(status===-2)noSession++;
+    if(Number.isInteger(sample.busy))peakBusy=Math.max(peakBusy,sample.busy);
     if(warm){if(!valid)warmupErrors++;continue}
     if(!valid)errors++;
     if(status===0)transportErrors++;
+    if(sample.timeout)timeouts++;
+    statuses[kind][status]=(statuses[kind][status]??0)+1;
+    for(const key of ['connectMs','responseWaitMs']){
+      if(duration(sample[key]))phases[kind][key].push(sample[key]);
+    }
     if(atMs>=total*1000)lateStarts++;
     if(decision){
       if(expected)expectedAllows++;else expectedDenials++;
@@ -73,6 +84,9 @@ export async function evaluate(nodeDir,generatorDir,output){
     expectedAllows===p.duration*p.decisions*0.8 && expectedDenials===p.duration*p.decisions*0.2 &&
     times.login.length===p.duration*p.logins,'missing_samples');
   const decisionMs=distribution(times.decision),loginUpperMs=distribution(times.login);
+  for(const phase of Object.values(phases)){
+    for(const [key,values] of Object.entries(phase))phase[key]=values.length?distribution(values):null;
+  }
   const samples=[];
   for await(const m of lines(join(nodeDir,'telemetry.ndjson'))){
     check(Number.isSafeInteger(m.at) && m.processBytes>0 && m.hostBytes>0 && m.pending>=0 && m.logout>=0 &&
@@ -117,6 +131,7 @@ export async function evaluate(nodeDir,generatorDir,output){
     expectedAllows,expectedDenials,actualAllows,actualDenials,falseAllows,completed,serverLogins:n.logins,
     warmupErrors,errors,errorRate,transportErrors,leaks,serverLeak:n.leaked,skipped,lateStarts,oidcErrors:r.oidcErrors,
     decisionMs,loginUpperMs,dispatchLagMs:distribution(delays),externalProviderMs:null,
+    phases,statuses,timeouts,peakBusy,atCapacity,noSession,
     requestOnlyMs:{login:distribution(durations.login),decision:distribution(durations.decision)},
     telemetry:{count:samples.length,maxGapMs,second,eighth},elapsedMs:r.elapsedMs,
     queueDeliveryMs:last.deliveryMs,drainMs:r.drainMs,revoked:r.revoked};

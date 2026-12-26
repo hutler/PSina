@@ -201,7 +201,7 @@ async function updates(){
           assert.ok(existsSync(join(c.slot,'psina'+suffix+'.partial')));
         }else{
           // Hold a real DDL command inside the Rust migration transaction, then
-          // sever its backend. There must be no partial 035 or 036 ledger row.
+          // sever its backend. There must be no partial migration ledger after 034.
           await green.admin.query(`CREATE FUNCTION public.pause_ddl() RETURNS event_trigger
             LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(30); END $$;
             CREATE EVENT TRIGGER break_migration ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION')

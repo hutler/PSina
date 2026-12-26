@@ -125,7 +125,7 @@ impl Listener {
         let routes = Router::new()
             .route("/adapter/{installation}", any(handle_request))
             .fallback(|| async { denied() })
-            .with_state(Arc::new(self.db));
+            .with_state(Arc::new(adapter::AdapterDb::new(self.db)));
         let routes = crate::clock::guard(routes, self.clock);
         server.serve(routes.into_make_service()).await
     }
@@ -141,7 +141,7 @@ fn denied() -> Response {
 }
 
 async fn handle_request(
-    State(db): State<Arc<Config>>,
+    State(db): State<Arc<adapter::AdapterDb>>,
     Extension(channel): Extension<Arc<Channel>>,
     request: Request,
 ) -> Response {
