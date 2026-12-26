@@ -5,6 +5,7 @@ pub(super) async fn issue(
     r: &Request,
     id: &str,
     epoch: i64,
+    upstream: Option<(&str, i64, bool)>,
 ) -> Result<Reply> {
     let secret = token()?;
     let csrf = token()?;
@@ -22,9 +23,19 @@ pub(super) async fn issue(
         &[&id, &epoch],
     )
     .await?;
+    let (source, auth, strong) =
+        upstream.map_or((None, None, false), |(s, t, m)| (Some(s), Some(t), m));
+    let factor = if source.is_some() {
+        "unknown"
+    } else if r.field("code")?.len() == 26 {
+        "recovery"
+    } else {
+        "otp"
+    };
     tx.execute(
-        "INSERT INTO psina.sessions(verifier,csrf,principal_id,epoch,browser,source,login_factor)
-        VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO psina.sessions(verifier,csrf,principal_id,epoch,browser,source,login_factor,external_source,external_auth,external_mfa,mfa)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9::bigint),$10,
+            CASE WHEN $8::text IS NULL THEN clock_timestamp() WHEN $10 THEN to_timestamp($9::bigint) ELSE '-infinity' END)",
         &[
             &digest(&secret),
             &digest(&csrf),
@@ -32,11 +43,7 @@ pub(super) async fn issue(
             &epoch,
             &browser,
             &r.peer,
-            &if r.field("code")?.len() == 26 {
-                "recovery"
-            } else {
-                "otp"
-            },
+            &factor,&source,&auth,&strong,
         ],
     )
     .await?;
@@ -47,15 +54,22 @@ async fn devices(tx: &Transaction<'_>, id: &str, login: &str, sid: &str) -> Resu
         .query_one("SELECT psina.is_owner($1)", &[&id])
         .await?
         .get(0);
-    let list=tx.query("SELECT id::text,browser,source,created::text,seen::text FROM psina.sessions
-        WHERE principal_id=$1 AND epoch=psina.live_epoch($1)
+    let list=tx.query("SELECT id::text,browser,source,created::text,seen::text,coalesce(external_source,'local') FROM psina.sessions
+        WHERE principal_id=$1 AND epoch=psina.live_epoch($1) AND psina.session_allowed(id)
         AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
         ORDER BY seen DESC",&[&id]).await?.iter().map(|row|{
             let device:&str=row.get(0);
             json!({"id":device,"browser":row.get::<_,&str>(1),"source":row.get::<_,&str>(2),
-                "created":row.get::<_,&str>(3),"last":row.get::<_,&str>(4),"current":device==sid})
+                "created":row.get::<_,&str>(3),"last":row.get::<_,&str>(4),"current":device==sid,"method":row.get::<_,&str>(5)})
         }).collect::<Vec<_>>();
-    Ok(json!({"login":login,"owner":owner,"devices":list}))
+    let linked=tx.query("SELECT id,issuer,subject FROM psina.external_links WHERE principal_id=$1 ORDER BY id",&[&id]).await?.iter()
+        .map(|r|json!({"id":r.get::<_,&str>(0),"issuer":r.get::<_,&str>(1),"subject":r.get::<_,&str>(2)})).collect::<Vec<_>>();
+    let staged = if owner {
+        external::providers(tx, "staged").await?
+    } else {
+        vec![]
+    };
+    Ok(json!({"login":login,"owner":owner,"devices":list,"linked":linked,"staged":staged}))
 }
 async fn revoke_all(tx: &Transaction<'_>, id: &str) -> Result<()> {
     tx.query_one("SELECT psina.bump_epoch($1)", &[&id])
@@ -89,6 +103,13 @@ impl Service {
             reserve(db, login, r).await?;
         }
         let tx = db.transaction().await?;
+        if action == "unlink" {
+            tx.batch_execute("SELECT pg_advisory_xact_lock(1347635534,4)")
+                .await?;
+        } else {
+            tx.batch_execute("SELECT pg_advisory_xact_lock_shared(1347635534,4)")
+                .await?;
+        }
         // Serialize account changes before touching individual devices.
         let row = tx
             .query_one(
@@ -97,7 +118,7 @@ impl Service {
             )
             .await?;
         let session=tx.query_one("UPDATE psina.sessions SET seen=clock_timestamp()
-            WHERE verifier=$1 AND csrf=$2 AND principal_id=$3 AND epoch=psina.live_epoch($3)
+            WHERE verifier=$1 AND csrf=$2 AND principal_id=$3 AND psina.session_allowed(id) AND epoch=psina.live_epoch($3)
             AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
             RETURNING id::text,mfa>clock_timestamp()-interval '5 minutes'",&[&cookie,&csrf,&id]).await?;
         let sid: &str = session.get(0);
@@ -109,7 +130,40 @@ impl Service {
         }
         let mut reply = Reply(json!({"ok":true}), None);
         match action {
-            "sessions" => reply.0 = devices(&tx, id, login, sid).await?,
+            "external-approve" => {
+                let args: Vec<String> =
+                    serde_json::from_value(r.fields["args"].clone()).map_err(|_| Denied)?;
+                require(
+                    self.external_dir.is_some()
+                        && matches!(
+                            args.first().map(String::as_str),
+                            Some("enable" | "disable" | "policy")
+                        ),
+                )?;
+                tx.execute(
+                    "DELETE FROM psina.external_approvals WHERE session_id=$1::text::uuid",
+                    &[&sid],
+                )
+                .await?;
+                tx.query_one(
+                    "INSERT INTO psina.external_approvals(session_id,args,expires_at)
+                    SELECT id,$2,mfa+interval '5 minutes' FROM psina.sessions
+                    WHERE id=$1::text::uuid AND psina.is_owner(principal_id) RETURNING session_id",
+                    &[&sid, &args],
+                )
+                .await?;
+            }
+            "unlink" => {
+                tx.query_one(
+                    "SELECT psina.unlink_external($1,$2)",
+                    &[&id, &r.field("provider")?],
+                )
+                .await?;
+            }
+            "sessions" => {
+                reply.0 = devices(&tx, id, login, sid).await?;
+                reply.0["external"] = json!(self.external_dir.is_some());
+            }
             "logout" | "revoke" => {
                 let target = if action == "logout" {
                     sid

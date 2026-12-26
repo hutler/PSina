@@ -41,6 +41,10 @@
         </label>
         <button type="submit" id="submit">Войти</button>
       </form>
+      <div id="external-access" hidden>
+        <p class="hint">Или войдите через провайдера студии</p>
+        <div id="external-choices"></div>
+      </div>
       <details>
         <summary>Аварийный доступ владельца</summary>
         <p class="hint">Профиль узла служит только для восстановления владельца. Он не открывает доступ к проектам.</p>
@@ -49,10 +53,25 @@
       </details>
     </section>
 
+    <section id="external-review" hidden>
+      <h1 id="external-title" tabindex="-1"></h1>
+      <p class="hint" id="external-hint"></p>
+      <dl>
+        <dt>Аккаунт PSina</dt><dd id="external-login"></dd>
+        <dt>Провайдер</dt><dd id="external-issuer"></dd>
+        <dt>Идентификатор у провайдера</dt><dd id="external-subject"></dd>
+      </dl>
+      <div class="row">
+        <button id="external-confirm" type="button"></button>
+        <button id="external-cancel" class="secondary" type="button">Отмена</button>
+      </div>
+    </section>
+
     <div id="account" hidden>
       <h1 id="identity" tabindex="-1"></h1>
       <section>
         <h2>Сеансы</h2>
+        <p id="external-warning" class="hint" hidden>Выход из PSina не завершает сеанс у внешнего провайдера. На общем устройстве выйдите и у провайдера.</p>
         <ul id="devices"></ul>
         <div class="row">
           <button class="secondary" id="refresh" type="button">Обновить</button>
@@ -92,6 +111,27 @@
           <p class="hint">Старые коды перестанут действовать. Новые коды можно увидеть только один раз.</p>
           <button type="button" class="secondary" id="codes">Выпустить новые коды</button>
         </details>
+      </section>
+      <section id="external-account" hidden>
+        <h2>Внешний вход</h2>
+        <p class="hint">Для изменения привязок нужно подтверждение входа за последние 5 минут. Если срок прошёл, введите код в разделе «Безопасность».</p>
+        <ul id="external-providers"></ul>
+        <div id="external-staged" hidden>
+          <h2>Проверка провайдеров</h2>
+          <p class="hint">Проверьте вход перед подключением. Включить провайдера можно с консоли узла.</p>
+          <ul id="external-tests"></ul>
+        </div>
+      </section>
+      <section id="external-permission" hidden>
+        <h2>Разрешить команду на узле</h2>
+        <p class="hint">Разрешение действует один раз для указанной команды и заменяет предыдущее в этом сеансе. Запустите команду на узле до истечения 5 минут с момента подтверждения входа вторым фактором.</p>
+        <form id="external-approve" method="post" autocomplete="off">
+          <label><span>Параметры после <samp>psina external DB.json</samp></span>
+            <input name="args" autocapitalize="off" spellcheck="false" required aria-describedby="external-usage" placeholder="policy * mfa local,alpha,beta">
+          </label>
+          <p id="external-usage" class="hint">Не вводите пароли, пути к файлам или токены. Допустимы параметры вида <samp>enable alpha</samp>, <samp>disable alpha</samp>, <samp>policy * mfa local,alpha,beta</samp> или <samp>policy team single alpha</samp>.</p>
+          <button type="submit">Разрешить один запуск</button>
+        </form>
       </section>
       <section id="owner" hidden>
         <h2>Доступ сотрудников</h2>

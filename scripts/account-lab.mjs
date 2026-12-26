@@ -62,7 +62,7 @@ export function exchange(url, ca, method, headers = {}, body) {
   });
 }
 
-export async function withAccounts(test, {oidc=false}={}) {
+export async function withAccounts(test, {oidc=false,external=false}={}) {
   return withPostgres(async db => {
     const save = (name, data) => {
       const file = join(db.root, name);
@@ -82,6 +82,7 @@ export async function withAccounts(test, {oidc=false}={}) {
     const config = save('server.json', JSON.stringify({
       database, listen:host+':0', server_name:host, ca_file:caFile,
       ...(oidc && {oidc_key_dir:keyDir}),
+      ...(external && {external_dir:db.root}),
       factor_key_file:save('factor-key', randomBytes(32)),
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
     }));
@@ -166,7 +167,7 @@ export async function withAccounts(test, {oidc=false}={}) {
     }
     try {
       await restart();
-      return await test({db, get base() { return base; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
+      return await test({db, service, migration, get base() { return base; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
     } finally {
       if (stop) await stop();
     }

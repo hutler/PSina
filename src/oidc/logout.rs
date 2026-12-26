@@ -34,6 +34,13 @@ pub(super) async fn deliver(op: Arc<Issuer>) {
 }
 async fn send_one(op: &Issuer, db: &mut Client) -> Outcome<bool> {
     let tx = db.transaction().await?;
+    // Authorization is denied at the deadline independently of this worker.
+    // Reap the parent so that every product also receives its logout event.
+    tx.execute(
+        "DELETE FROM psina.sessions WHERE external_auth<=clock_timestamp()-interval '8 hours'",
+        &[],
+    )
+    .await?;
     // A committed lease allows another worker to recover from a crash. Never
     // hold database locks across an HTTPS request to a product.
     let row=tx.query_opt("WITH due AS (

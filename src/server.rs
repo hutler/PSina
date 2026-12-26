@@ -146,9 +146,16 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         } else {
             app
         };
-        app.merge(crate::auth::routes(db, key, host))
+        if cfg
+            .external_dir
+            .as_ref()
+            .is_some_and(|d| !d.is_absolute() || !d.is_dir())
+        {
+            return Err("external_dir_invalid");
+        }
+        app.merge(crate::auth::routes(db, key, host, cfg.external_dir))
     } else {
-        if cfg.oidc_key_dir.is_some() {
+        if cfg.oidc_key_dir.is_some() || cfg.external_dir.is_some() {
             return Err("oidc_requires_accounts");
         }
         app

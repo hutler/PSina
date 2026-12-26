@@ -146,9 +146,10 @@ async fn begin(
     let row = tx
         .query_opt(
             "UPDATE psina.sessions SET seen=clock_timestamp()
-        WHERE verifier=$1 AND epoch=psina.live_epoch(principal_id) AND login_factor<>'unknown'
+        WHERE verifier=$1 AND epoch=psina.live_epoch(principal_id) AND psina.session_allowed(id)
+        AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa)
         AND seen>clock_timestamp()-interval '30 minutes'
-        AND created>clock_timestamp()-make_interval(secs=>$2::double precision)
+        AND coalesce(external_auth,created)>clock_timestamp()-make_interval(secs=>$2::double precision)
         RETURNING id::text",
             &[&hash(cookie.unwrap_or("")), &f64::from(age)],
         )
@@ -264,22 +265,32 @@ pub(super) async fn token(
         .ok_or(GRANT)?;
     let nonce: &str = code.get(0);
     let session: &str = code.get(1);
-    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM created))::bigint,login_factor,gen_random_uuid()::text
+    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM coalesce(external_auth,created)))::bigint,login_factor,gen_random_uuid()::text,external_mfa
         FROM psina.sessions WHERE id=$1::text::uuid AND epoch=psina.live_epoch(principal_id)
         AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
-        AND login_factor<>'unknown' FOR SHARE",&[&session]).await?.ok_or(GRANT)?;
+        AND psina.session_allowed(id) AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa) FOR SHARE",&[&session]).await?.ok_or(GRANT)?;
     let sub: &str = row.get(0);
     let sid: &str = row.get(3);
     let time = now()?;
+    let authenticated: i64 = row.get(1);
+    let expiry = (time + 300).min(authenticated + 28800);
+    if expiry <= time {
+        return Err(GRANT);
+    }
+    let amr = if row.get::<_, bool>(4) {
+        ["federated", "mfa"]
+    } else {
+        ["pwd", row.get::<_, &str>(2)]
+    };
     let claims = json!({"iss":op.origin,"sub":sub,"aud":id,"azp":id,"sid":sid,"nonce":nonce,
-        "iat":time,"nbf":time,"exp":time+300,"auth_time":row.get::<_,i64>(1),
-        "acr":"urn:psina:mfa","amr":["pwd",row.get::<_,&str>(2)]});
+        "iat":time,"nbf":time,"exp":expiry,"auth_time":authenticated,
+        "acr":"urn:psina:mfa","amr":amr});
     let (kid, jwt) = keys::sign(&tx, &op.dir, claims, "JWT").await?;
     let access = opaque()?;
     tx.execute(
-        "INSERT INTO psina.oidc_grants(sid,client_id,session_id,principal_id,kid,access_hash)
-         VALUES($1::text::uuid,$2,$3::text::uuid,$4,$5,$6)",
-        &[&sid, &id, &session, &sub, &kid, &hash(&access)],
+        "INSERT INTO psina.oidc_grants(sid,client_id,session_id,principal_id,kid,access_hash,expires_at)
+         VALUES($1::text::uuid,$2,$3::text::uuid,$4,$5,$6,to_timestamp($7::bigint))",
+        &[&sid, &id, &session, &sub, &kid, &hash(&access),&expiry],
     )
     .await?;
     tx.execute(
@@ -289,7 +300,7 @@ pub(super) async fn token(
     .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"access_token":access,"token_type":"Bearer","expires_in":300,"scope":"openid","id_token":jwt}),
+        json!({"access_token":access,"token_type":"Bearer","expires_in":expiry-time,"scope":"openid","id_token":jwt}),
     ))
 }
 pub(super) async fn userinfo(
@@ -311,7 +322,7 @@ pub(super) async fn userinfo(
     let db = database::open(&op.db).await?;
     let row=db.query_opt("SELECT g.principal_id FROM psina.oidc_grants g JOIN psina.sessions s ON g.session_id=s.id
         JOIN psina.oidc_clients c USING(client_id) WHERE g.access_hash=$1 AND g.revoked_at IS NULL
-        AND g.expires_at>clock_timestamp() AND c.enabled AND s.epoch=psina.live_epoch(g.principal_id)
+        AND g.expires_at>clock_timestamp() AND c.enabled AND psina.session_allowed(s.id) AND s.epoch=psina.live_epoch(g.principal_id)
         AND s.created>clock_timestamp()-interval '8 hours' AND s.seen>clock_timestamp()-interval '30 minutes'",
         &[&hash(value)]).await?.ok_or(Error("invalid_token"))?;
     Ok(Json(json!({"sub":row.get::<_,&str>(0)})))

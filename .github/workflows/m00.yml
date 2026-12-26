@@ -120,3 +120,14 @@ jobs:
         run: |
           node scripts/test-oidc-browser.mjs
           git diff --exit-code
+      - name: T051 project owners, team membership and archive races
+        run: node scripts/test-directory.mjs
+      - name: M04 two upstream OIDC implementations and owner consent
+        run: |
+          node --test scripts/providers/test-external-lab.mjs
+          node scripts/test-external-ui.mjs
+          if [[ "$RUNNER_OS" == Windows ]]; then node scripts/test-external-ui.mjs --edge; fi
+      - name: A04 identity conflicts, effective policy, migration and offline recovery
+        run: |
+          node scripts/test-external.mjs
+          git diff --exit-code

@@ -16,6 +16,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, Config, Transaction};
 
+mod external;
 mod factor;
 pub(crate) mod recovery;
 mod sessions;
@@ -72,6 +73,7 @@ pub async fn bootstrap(
     Ok(())
 }
 struct Service {
+    external_dir: Option<std::path::PathBuf>,
     db: Config,
     key: [u8; 32],
     origin: String,
@@ -108,7 +110,12 @@ impl From<Value> for Reply {
         Self(v, None)
     }
 }
-pub fn routes(db: Config, key: [u8; 32], host: String) -> Router {
+pub fn routes(
+    db: Config,
+    key: [u8; 32],
+    host: String,
+    external_dir: Option<std::path::PathBuf>,
+) -> Router {
     use axum::routing::get;
     Router::new()
         .route("/account",get(||async {([
@@ -117,11 +124,12 @@ pub fn routes(db: Config, key: [u8; 32], host: String) -> Router {
         ],axum::response::Html(include_str!("../web/account.html")))}))
         .route("/account.js",get(||async {([("content-type","text/javascript; charset=utf-8"),("cache-control","no-store")],include_str!("../web/account.js"))}))
         .route("/account.css",get(||async {([("content-type","text/css; charset=utf-8"),("cache-control","no-store")],include_str!("../web/account.css"))}))
+        .route("/external/callback/{provider}",get(external::callback))
         .route("/auth/{action}", post(handle))
         .layer(DefaultBodyLimit::max(8192))
         .with_state(Arc::new(Service {
             db,
-            key,
+            key, external_dir,
             origin: format!("https://{host}"),
             slots: Semaphore::new(12),
         }))
@@ -151,10 +159,16 @@ async fn handle(
         Ok(Ok(Reply(body, cookie))) => {
             let mut r = Json(body).into_response();
             if let Some(value) = cookie {
-                let max = if value.is_empty() { 0 } else { 28800 };
-                let line = format!(
-                    "__Host-psina={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max}"
-                );
+                let line = if action == "external-start" {
+                    format!(
+                        "__Host-psina-flow={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300"
+                    )
+                } else {
+                    let max = if value.is_empty() { 0 } else { 28800 };
+                    format!(
+                        "__Host-psina={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max}"
+                    )
+                };
                 r.headers_mut()
                     .insert("set-cookie", line.parse().expect("generated cookie"));
             }
@@ -197,6 +211,9 @@ impl Service {
         let mut db = database::open(&self.db).await?;
         match action {
             "activate" | "recover" | "emergency-enroll" => self.activate(&mut db, r, action).await,
+            "external-list" | "external-start" | "external-review" | "external-finish" => {
+                self.external(&mut db, r, action).await
+            }
             "login" => self.login(&mut db, r).await,
             "emergency" => self.emergency(&mut db, r).await,
             _ => self.authenticated(&mut db, r, action).await,
@@ -235,6 +252,15 @@ impl Service {
             tx.commit().await?;
             return Err(Denied);
         };
+        if action == "recover" {
+            tx.batch_execute("SELECT pg_advisory_xact_lock_shared(1347635534,4)")
+                .await?;
+            require(
+                tx.query_one("SELECT psina.method_allowed($1,'local',true)", &[&id])
+                    .await?
+                    .get(0),
+            )?;
+        }
         let codes = self.replace_factor(&tx, &id, seed, step).await?;
         tx.commit().await?;
         Ok(json!({"codes":codes}).into())
@@ -265,7 +291,7 @@ impl Service {
             .await?;
         }
         success(&tx, login, r).await?;
-        let reply = sessions::issue(&tx, r, &id, epoch).await?;
+        let reply = sessions::issue(&tx, r, &id, epoch, None).await?;
         event(&tx, &id, "login").await?;
         tx.commit().await?;
         Ok(reply)

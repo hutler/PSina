@@ -47,6 +47,20 @@ h1, h2 { margin: 0 0 .5rem; line-height: 1.25; letter-spacing: -.03em }
 h1 { font-size: 1.75rem; overflow-wrap: anywhere }
 h2 { font-size: 1.2rem }
 #identity { margin-bottom: 1.25rem }
+#external-access { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line) }
+#external-choices { display: grid; gap: .6rem }
+#external-choices button { min-width: 0; overflow-wrap: anywhere; text-align: left }
+#external-choices small { font-weight: 400 }
+#external-account li > div { min-width: 0; flex: 1 1 14rem }
+#external-account li { flex-wrap: wrap }
+#external-account ul { margin: .25rem 0 }
+#external-account li:last-child { border-bottom: 0 }
+#external-staged { margin-top: 1.25rem }
+#external-approve, #external-approve label { grid-template-columns: minmax(0, 1fr) }
+#external-approve input, #external-approve samp { font-family: ui-monospace, monospace }
+#external-usage { overflow-wrap: anywhere; margin: 0 }
+#external-review dt { color: var(--muted); font-size: .9rem }
+#external-review dd { margin: .15rem 0 1rem; overflow-wrap: anywhere; font-weight: 600 }
 .hint, small { color: var(--muted); font-size: .925rem; margin: .25rem 0 1.2rem }
 small { display: block; font-size: .82rem; margin-bottom: 0 }
 #status, code { padding: .8rem 1rem; border-radius: 10px; background: #d9eee8; color: #105248 }

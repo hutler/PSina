@@ -152,11 +152,14 @@ test('ID signature, type, issuer, audience, required claims, timestamps and MFA'
   const check = async (change, header) => c.verifyId(await f.sign({...f.id, ...change}, header), f.id.nonce);
   await check({});
   await check({aud:[f.config.clientId], amr:['pwd','recovery']});
+  await check({acr:'urn:psina:mfa', amr:['federated','mfa']});
   for (const field of Object.keys(f.id)) await assert.rejects(check({[field]:undefined}), field);
   const now = seconds();
   for (const change of [
     {iss:issuer + '/'}, {aud:'another'}, {aud:[f.config.clientId, 'another']}, {azp:'another'},
     {sub:''}, {sid:[]}, {nonce:random()}, {amr:['pwd']}, {amr:['otp']}, {amr:['pwd','sms']},
+    {amr:['federated']}, {amr:['mfa']}, {amr:['mfa','federated']}, {amr:['federated','otp']},
+    {amr:['pwd','mfa']}, {amr:['federated','mfa','pwd']}, {amr:['federated','mfa'], acr:'low'},
     {acr:'low'}, {auth_time:now - 28801}, {auth_time:now + 5}, {nbf:now + 30},
     {iat:now + 30}, {iat:now - 400, exp:now - 100, nbf:now - 400, auth_time:now - 400},
     {exp:f.id.iat + 301}, {iat:f.id.iat + 0.1}, {events:f.logout.events}

@@ -4,6 +4,9 @@ const byId = id => document.getElementById(id);
 const access = byId('access');
 const field = name => access.elements.namedItem(name);
 const storageKey = 'psina.csrf';
+const externalKey = 'psina.external';
+let review;
+let listVersion = 0;
 let mode = 'login';
 let challenge = '';
 let busy = false;
@@ -32,6 +35,12 @@ function guest(next) {
   byId('account').hidden = byId('owner').hidden = byId('logout').hidden = byId('retry').hidden = true;
   byId('guest').hidden = false;
   byId('devices').replaceChildren();
+  byId('external-providers').replaceChildren();
+  byId('external-tests').replaceChildren();
+  byId('external-access').hidden = byId('external-account').hidden = true;
+  byId('external-permission').hidden = byId('external-warning').hidden = true;
+  listVersion++;
+  if (next === 'login') loadProviders();
   byId('identity').textContent = byId('seed').textContent = '';
   byId('pairing').hidden = true;
   for (const form of document.forms) form.reset();
@@ -120,6 +129,156 @@ function submit(id, work) {
   });
 }
 
+function completeLogin(result, oidc) {
+  sessionStorage.setItem(storageKey, result.csrf);
+  if (oidc) return location.replace('/oidc/continue?' + oidc);
+  return sessions();
+}
+
+function providerButton(provider, purpose) {
+  const action = document.createElement('button');
+  action.type = 'button';
+  action.dataset[purpose] = provider.id;
+  action.className = purpose === 'unlink' ? 'danger' : 'secondary';
+  action.textContent = {
+    login: 'Войти через ' + provider.id, test: 'Проверить', link: 'Привязать', unlink: 'Отвязать',
+  }[purpose];
+  if (purpose === 'login') {
+    const issuer = document.createElement('small');
+    issuer.textContent = provider.issuer;
+    action.append(issuer);
+  }
+  action.addEventListener('click', () => run(async () => {
+    if (purpose === 'unlink') {
+      if (!confirm('Отвязать ' + provider.subject + ' у ' + provider.issuer + '?')) return;
+      await post('unlink', {provider: provider.id});
+      await sessions();
+      return;
+    }
+    const {url, state} = await post('external-start', {provider: provider.id, purpose});
+    const target = new URL(url);
+    if (!state || target.protocol !== 'https:' || target.username || target.password || target.hash ||
+        target.searchParams.get('state') !== state) throw new Denied();
+    const oidc = purpose === 'login' ? new URLSearchParams(location.search).get('oidc') : null;
+    sessionStorage.setItem(externalKey, JSON.stringify({
+      state, provider: provider.id, issuer: provider.issuer, purpose, oidc,
+    }));
+    location.assign(target);
+  }));
+  return action;
+}
+
+function providerRow(provider, purpose) {
+  const item = document.createElement('li');
+  const text = document.createElement('div');
+  const name = document.createElement('strong');
+  const issuer = document.createElement('small');
+  name.textContent = provider.id + (provider.subject ? ' · ' + provider.subject : '');
+  issuer.textContent = provider.issuer;
+  text.append(name, issuer);
+  item.append(text, providerButton(provider, purpose));
+  return item;
+}
+
+async function loadProviders(account) {
+  const version = ++listVersion;
+  const linked = account?.linked ?? [];
+  const staged = account?.owner ? account.staged ?? [] : [];
+  const list = byId('external-providers');
+  list.replaceChildren(...linked.map(p => providerRow(p, 'unlink')));
+  byId('external-tests').replaceChildren(...staged.map(p => providerRow(p, 'test')));
+  byId('external-staged').hidden = !staged.length;
+  byId('external-account').hidden = !linked.length && !staged.length;
+  byId('external-access').hidden = true;
+  // The list is local. Failure must not prevent use of the local account.
+  let providers;
+  try {
+    ({providers} = await post('external-list'));
+  } catch {
+    return;
+  }
+  if (version !== listVersion) return;
+  if (account) {
+    for (const p of providers) {
+      if (!linked.some(l => l.issuer === p.issuer)) list.append(providerRow(p, 'link'));
+    }
+    byId('external-account').hidden = !list.childElementCount && !staged.length;
+  } else {
+    byId('external-choices').replaceChildren(...providers.map(p => providerButton(p, 'login')));
+    byId('external-access').hidden = !providers.length;
+  }
+}
+
+function closeReview() {
+  review = null;
+  byId('external-review').hidden = true;
+  for (const field of ['login', 'issuer', 'subject']) byId('external-' + field).textContent = '';
+}
+
+async function externalReturn(query) {
+  const saved = sessionStorage.getItem(externalKey);
+  sessionStorage.removeItem(externalKey);
+  history.replaceState(null, '', '/account');
+  let pending;
+  try {
+    pending = JSON.parse(saved);
+    const states = query.getAll('external');
+    if (!pending || states.length !== 1 || states[0] === 'denied' || states[0] !== pending.state) throw new Denied();
+    const {state, purpose, issuer, provider, oidc} = pending;
+    const info = await post('external-review', {state});
+    if (info.purpose !== purpose || info.provider !== provider || info.issuer !== issuer) throw new Denied();
+    if (purpose === 'login') {
+      const result = await post('external-finish', {state, confirm: true});
+      return completeLogin(result, oidc);
+    }
+    if (!['link', 'test'].includes(purpose) || !sessionStorage.getItem(storageKey)) throw new Denied();
+    review = {state, purpose};
+    const link = purpose === 'link';
+    byId('external-title').textContent = link ? 'Привязать аккаунт?' : 'Подтвердить проверку?';
+    byId('external-hint').textContent = link
+      ? 'Этот внешний аккаунт сможет использоваться для входа в PSina. Сверьте оба аккаунта перед привязкой.'
+      : 'Сверьте провайдера и данные входа. Проверка не создаёт привязку и не включает провайдера.';
+    byId('external-login').textContent = info.login;
+    byId('external-issuer').textContent = issuer;
+    byId('external-subject').textContent = info.subject;
+    byId('external-confirm').textContent = link ? 'Привязать аккаунт' : 'Подтвердить проверку';
+    byId('external-review').hidden = false;
+    byId('external-title').focus();
+  } catch (error) {
+    // Keep an interrupted product login available for a retry in this tab.
+    if (pending?.purpose === 'login' && pending.oidc) {
+      history.replaceState(null, '', '/account?' + new URLSearchParams({oidc: pending.oidc}));
+    }
+    if (sessionStorage.getItem(storageKey)) await sessions();
+    else guest('login');
+    if (!(error instanceof Denied)) throw error;
+    message('Внешний вход отклонён. Начните заново и проверьте, что выбрали нужный аккаунт.', true);
+  }
+}
+
+button('external-confirm', async () => {
+  if (!review) return;
+  const {state, purpose} = review;
+  closeReview();
+  try {
+    await post('external-finish', {state, confirm: true});
+  } finally {
+    await sessions();
+  }
+  if (!byId('account').hidden) message(purpose === 'test' ? 'Проверка провайдера подтверждена.' : 'Аккаунт привязан.');
+});
+button('external-cancel', async () => {
+  if (!review) return;
+  const {state} = review;
+  closeReview();
+  try {
+    await post('external-finish', {state, confirm: false});
+  } finally {
+    await sessions();
+  }
+  if (!byId('account').hidden) message('Действие отменено.');
+});
+
 function showSecrets(result) {
   const codes = Array.isArray(result.codes);
   byId('secret-title').textContent = codes ? 'Резервные коды' : 'Одноразовый токен';
@@ -182,13 +341,7 @@ submit('access', async data => {
   if (mode === 'login') {
     field('password').value = field('code').value = '';
     const result = await post('login', data);
-    sessionStorage.setItem(storageKey, result.csrf);
-    const oidc = new URLSearchParams(location.search).get('oidc');
-    if (oidc) {
-      location.replace('/oidc/continue?' + oidc);
-      return;
-    }
-    return sessions();
+    return completeLogin(result, new URLSearchParams(location.search).get('oidc'));
   }
   if (!challenge) {
     if (!checkNew(data.password)) return;
@@ -247,6 +400,10 @@ async function sessions() {
   byId('account').hidden = byId('logout').hidden = false;
   byId('identity').textContent = state.login;
   byId('owner').hidden = !state.owner;
+  byId('external-permission').hidden = !(state.owner && state.external === true);
+  if (byId('external-permission').hidden) byId('external-approve').reset();
+  byId('external-warning').hidden = !state.devices.some(d => d.method && d.method !== 'local');
+  loadProviders(state);
   const devices = byId('devices');
   devices.replaceChildren();
   for (const device of state.devices) {
@@ -255,7 +412,8 @@ async function sessions() {
     const meta = document.createElement('small');
     const browser = browserName(device.browser);
     name.textContent = browser + (device.current ? ' · Этот сеанс' : '');
-    meta.textContent = device.source + ' · Вход ' + localTime(device.created) + ' · Активность ' + localTime(device.last);
+    const method = device.method && device.method !== 'local' ? 'Провайдер ' + device.method : 'Локальный вход';
+    meta.textContent = method + ' · ' + device.source + ' · Вход ' + localTime(device.created) + ' · Активность ' + localTime(device.last);
     const description = document.createElement('div');
     description.append(name, meta);
     item.append(description);
@@ -313,6 +471,24 @@ submit('reauth', async data => {
   await post('reauth', data);
   message('Вход подтверждён.');
 });
+submit('external-approve', async data => {
+  if (byId('external-permission').hidden) return;
+  const args = data.args.trim().split(/\s+/);
+  const [action, target, level, methods] = args;
+  const provider = id => /^[a-z0-9_-]{1,64}$/.test(id);
+  const change = args.length === 2 && ['enable', 'disable'].includes(action) &&
+    provider(target) && target !== 'local';
+  const policy = args.length === 4 && action === 'policy' &&
+    (target === '*' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(target)) &&
+    ['single', 'mfa'].includes(level) && methods.split(',').every(provider);
+  if (!change && !policy) {
+    return message('Проверьте параметры команды. Допустимы только enable, disable и policy в указанном формате.', true);
+  }
+  if (!confirm('Разрешить один запуск этой команды на узле?\n\npsina external DB.json ' + args.join(' '))) return;
+  const result = await post('external-approve', {args});
+  if (result.ok !== true) throw new Denied();
+  message('Разрешение выдано. Запустите команду на узле в течение 5 минут с момента подтверждения входа вторым фактором.');
+});
 submit('password', async data => {
   if (!checkNew(data.new_password)) return;
   await post('password', data);
@@ -327,7 +503,10 @@ submit('manage', async ({ login, action }) => {
   else message('Изменения сохранены.');
 });
 
-if (sessionStorage.getItem(storageKey) && !new URLSearchParams(location.search).has('oidc')) {
+const query = new URLSearchParams(location.search);
+if (query.has('external')) {
+  run(() => externalReturn(query));
+} else if (sessionStorage.getItem(storageKey) && !query.has('oidc')) {
   run(sessions);
 } else {
   guest('login');

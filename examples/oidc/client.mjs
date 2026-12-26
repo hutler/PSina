@@ -133,8 +133,10 @@ export async function createClient({issuer, clientId, clientSecret, redirectUri,
   async function verifyId(jwt, nonce) {
     const p = await verify(jwt, 'JWT');
     check(opaque(nonce) && p.nonce === nonce && p.azp === clientId && p.nbf !== undefined);
-    check(!('events' in p) && p.acr === 'urn:psina:mfa' && has(p.amr, 'pwd') && p.amr.length === 2 &&
-      (has(p.amr, 'otp') || has(p.amr, 'recovery')));
+    check(!('events' in p) && p.acr === 'urn:psina:mfa' && Array.isArray(p.amr) && p.amr.length === 2);
+    const local = has(p.amr, 'pwd') && (has(p.amr, 'otp') || has(p.amr, 'recovery'));
+    const federated = p.amr[0] === 'federated' && p.amr[1] === 'mfa';
+    check(local || federated);
     check(Number.isSafeInteger(p.auth_time) && p.auth_time <= p.iat && p.auth_time > seconds() - 28800);
     return p;
   }
