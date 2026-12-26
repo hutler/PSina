@@ -21,7 +21,10 @@ const check=(condition,code)=>{if(!condition)throw Error(code)};
 const info=data=>console.log(JSON.stringify({A09:process.platform,...data}));
 const run=(exe,args)=>spawnSync(exe,args,{cwd:medium,encoding:'utf8',timeout:420000,windowsHide:true});
 const step=(action,goal,approval,pause,expected)=>{
+  const start=Date.now();
   const result=run(process.execPath,[join(toolkit,'main.mjs'),action,file,goal,approval,pause].filter(Boolean));
+  info({action,goal,expected:expected??'success',exit:result.status,elapsedMs:Date.now()-start});
+  check(!result.error,'installer_subprocess_failed');
   if(result.status!==0) {
     const err=JSON.parse(result.stderr.trim().split('\n').at(-1));
     check(expected && err.reason===expected,'installer_'+action+'_'+err.confirmed+'_'+err.reason);
@@ -115,10 +118,11 @@ async function test(){
   step('plan','install',null,null,'certificate_untrusted');
   c.serverName=c.host;save();
   const foreign=createServer();
-  await new Promise(resolve=>foreign.listen(c.dbPort,c.host,resolve));
-  step('plan','install',null,null,'port_unavailable');
-  check(foreign.listening,'unrelated_port_modified');
-  await new Promise(resolve=>foreign.close(resolve));
+  await new Promise((ok,fail)=>foreign.once('error',fail).listen(c.dbPort,c.host,ok));
+  try{
+    step('plan','install',null,null,'port_unavailable');
+    check(foreign.listening,'unrelated_port_modified');
+  }finally{await new Promise(resolve=>foreign.close(resolve))}
   const first=plan();
   check(first.manifestSha256===hash(manifest) && first.planId===plan().planId,'plan_not_stable');
   c.port++;save();
