@@ -13,10 +13,20 @@ import {catalogue,restore} from './recovery.mjs';
 export function restricted(path){
   const dir=realpathSync.native(path);
   if(process.platform==='win32'){
-    const sid=spawnSync('whoami.exe',['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true})
-      .stdout.match(/S-1-[0-9-]+/)?.[0];
-    need(sid && spawnSync('icacls.exe',[dir,'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)(F)',
-      '*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)'],{windowsHide:true}).status===0,'test_acl');
+    const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const result=spawnSync(ps,['-NoProfile','-NonInteractive','-Command',`
+      $ErrorActionPreference='Stop'
+      $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl=Get-Acl -LiteralPath $env:PSINA_FIXTURE
+      $acl.SetAccessRuleProtection($true,$false)
+      foreach($id in @($user.Value,'S-1-5-18','S-1-5-32-544')){
+        $sid=[Security.Principal.SecurityIdentifier]::new($id)
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+        $acl.SetAccessRule($rule)
+      }
+      Set-Acl -LiteralPath $env:PSINA_FIXTURE -AclObject $acl
+    `],{env:{...process.env,PSINA_FIXTURE:dir},windowsHide:true,stdio:'ignore',timeout:15000});
+    need(result.status===0,'test_acl');
   }
   return dir;
 }
