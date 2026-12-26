@@ -2,17 +2,19 @@
 // Use only the staged medium and Node built-ins once connectivity is blocked.
 import {spawnSync} from 'node:child_process';
 import {createHmac,randomBytes} from 'node:crypto';
-import {existsSync,readFileSync,writeFileSync,realpathSync,chmodSync,mkdirSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,realpathSync,chmodSync,mkdirSync,unlinkSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {request} from 'node:https';
 import {createServer} from 'node:net';
 
-const [lab,consent]=process.argv.slice(2);
+const [lab,consent,phase,...extra]=process.argv.slice(2);
+if(extra.length || ![undefined,'before-boot','after-boot'].includes(phase))throw Error('wrong phase');
 if(consent!=='--disposable-github-vm' || !lab || !existsSync(join(lab,'runner-only')))throw Error('wrong environment');
 const medium=realpathSync.native(resolve(lab));
 const toolkit=join(medium,'trusted','install');
-const {root,windows,sha}=await import(pathToFileURL(join(toolkit,'plan.mjs')));
+const {root,windows,sha,snapshot:installedSnapshot,health}=await import(pathToFileURL(join(toolkit,'plan.mjs')));
 const {platform}=await import(pathToFileURL(join(toolkit,windows?'windows.mjs':'linux.mjs')));
 const file=join(medium,'node.json'),bundle=join(medium,'delivery'),tls=join(medium,'tls');
 const c={version:'0.9.0',root,bundle,tls,host:'127.0.0.1',serverName:'127.0.0.1',port:18443,dbPort:15432};
@@ -46,7 +48,7 @@ function send(path,data,session) {
   return new Promise((ok,fail)=>{
     const req=request(origin+path,{method:data?'POST':'GET',agent:false,ca,
       headers:{'X-PSina':'1',Origin:origin,'Content-Type':'application/json',
-        ...(session?{Cookie:session.cookie,'X-CSRF':session.csrf}:{})},signal:AbortSignal.timeout(20000)},res=>{
+        ...(session?{Cookie:session.cookie,'X-CSRF':session.csrf}:{})},signal:AbortSignal.timeout(phase?120000:20000)},res=>{
       let text='';
       res.on('data',s=>text+=s);
       res.on('error',fail);
@@ -80,18 +82,90 @@ async function human(){
   const {seed,challenge}=await post('setup',ticket);
   const password=randomBytes(32).toString('base64url');
   const {codes}=await post('activate',{...ticket,challenge,password,code:otp(seed)});
-  check(codes.length===10 && run(cli,args).status!==0,'bootstrap_closed');
-  return async()=>{
-    const response=await send('/auth/login',{login,password,code:codes.shift()});
-    check(response.status===200,'real_sign_in');
-    const cookie=response.headers['set-cookie'].find(x=>x.startsWith('__Host-psina=')).split(';')[0];
-    const csrf=JSON.parse(response.text).csrf;
-    const who=await send('/api/v1/whoami',null,{cookie,csrf});
-    check(who.status===200,'authenticated_identity');
-    const {data}=JSON.parse(who.text);
-    check(data.owner && data.login===login,'wrong_owner');
-    return data.id;
-  };
+  check(codes.length===10 && (phase || run(cli,args).status!==0),'bootstrap_closed');
+  return {login,password,codes};
+}
+async function loginOwner({login,password,codes}){
+  const response=await send('/auth/login',{login,password,code:codes.shift()});
+  check(response.status===200,'real_sign_in');
+  const cookie=response.headers['set-cookie'].find(x=>x.startsWith('__Host-psina=')).split(';')[0];
+  const csrf=JSON.parse(response.text).csrf;
+  const who=await send('/api/v1/whoami',null,{cookie,csrf});
+  check(who.status===200,'authenticated_identity');
+  const {data}=JSON.parse(who.text);
+  check(data.owner && data.login===login && data.id,'wrong_owner');
+  return data.id;
+}
+
+// The guest driver owns the OS lifecycle. Neither phase issues reboot commands.
+function bootId(){
+  if(!windows){
+    const id=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+    check(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id),'boot_id');
+    return id;
+  }
+  const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const result=run(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',
+    "(Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)"]);
+  const id=result.stdout?.trim();
+  check(result.status===0 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(id),'last_boot');
+  return id;
+}
+const checkpoint=join(root,'admin','a09-reboot.json');
+function bootReady(s){
+  check(s.phase==='ready' && s.live && s.ready && s.services.automatic &&
+    s.services.app==='running' && s.services.db==='running','boot_services');
+}
+async function beforeBoot(){
+  check(!existsSync(root),'nonempty_runner');
+  const boot=bootId();
+  save();
+  const first=plan();
+  const manifest=hash(join(bundle,'manifest.json'));
+  check(first.manifestSha256===manifest && first.steps.length,'first_plan');
+  bootReady(apply('install',first.planId));
+  const {kid}=JSON.parse(readFileSync(join(root,'state.json')));
+  check(/^[0-9a-f]{64}$/.test(kid),'missing_kid');
+  const credentials=await human();
+  const owner=await loginOwner(credentials);
+  // Keep only one unused recovery code, inside the installer-protected admin directory.
+  credentials.codes.length=1;
+  writeFileSync(checkpoint,JSON.stringify({boot,manifest,kid,credentials,owner,
+    ledger:ledger(),cluster:cluster(),snapshot:installedSnapshot({kid})}),
+    {flag:'wx',mode:0o600,flush:true});
+  info({phase,automatic:true,live:true,ready:true,ownerLogin:true});
+}
+async function afterBoot(){
+  const saved=JSON.parse(readFileSync(checkpoint));
+  const boot=bootId();
+  check(boot!==saved.boot && (!windows || boot>saved.boot),'same_boot');
+  check(readFileSync(file,'utf8')===JSON.stringify(c),'configuration_changed');
+  // Only observe. Do not repair, re-apply or explicitly start either service.
+  const deadline=performance.now()+180000;
+  while(!await health(c,'ready')){
+    check(performance.now()<deadline,'automatic_start_timeout');
+    await delay(1000);
+  }
+  const current=status();
+  bootReady(current);
+  const identities=proof();
+  check(identities.isolated && identities.automatic && identities.appUser!==identities.dbUser,'privileges');
+  const repeat=plan();
+  check(repeat.manifestSha256===saved.manifest && !repeat.steps.length,'nonempty_plan');
+  check(current.kid===saved.kid,'changed_signing_key');
+  check(cluster()===saved.cluster && ledger()===saved.ledger &&
+    installedSnapshot(current)===saved.snapshot,'changed_installation');
+  check(saved.owner===await loginOwner(saved.credentials),'changed_owner');
+  unlinkSync(checkpoint);
+  const evidence={phase,os:process.platform,version:repeat.version,manifest:saved.manifest,
+    bootTested:true,bootSource:windows?'LastBootUpTimeUTC':'boot_id',
+    beforeBootSha256:sha(saved.boot),afterBootSha256:sha(boot),bootChanged:true,
+    app:current.services.app,db:current.services.db,isolated:true,automatic:true,live:true,ready:true,
+    signIns:2,sameOwner:true,sameKid:true,sameCluster:true,sameLedger:true,sameSnapshot:true,
+    repeatedPlan:repeat.steps};
+  mkdirSync(join(medium,'evidence'),{recursive:true});
+  writeFileSync(join(medium,'evidence','report.json'),JSON.stringify(evidence),{flag:'wx',flush:true});
+  info(evidence);
 }
 async function test(){
   check(!existsSync(root),'nonempty_runner');
@@ -142,7 +216,8 @@ async function test(){
   const identities=proof();
   check(identities.isolated && identities.automatic,'privileges');
   const initial=status();
-  const signIn=await human();
+  const credentials=await human();
+  const signIn=()=>loginOwner(credentials);
   const owner=await signIn();
   const snapshot=()=>[cluster(),hash(join(root,'app','factors')),hash(join(root,'app','signing',initial.kid+'.pk8')),
     hash(join(root,'admin','migrator')),hash(join(root,'app','runtime')),hash(join(root,'app','key.pem'))].join('/');
@@ -172,7 +247,11 @@ async function test(){
   }
   info(evidence);
 }
-try{await test()}catch(e){
+try{
+  if(phase==='before-boot')await beforeBoot();
+  else if(phase==='after-boot')await afterBoot();
+  else await test();
+}catch(e){
   const code=/^[a-z0-9_]+$/.test(e.message)?e.message:e.code||'test_failed';
   info({failure:code,at:e.stack?.match(/test-install.mjs:(\d+)/)?.[1]});
   process.exitCode=1;
