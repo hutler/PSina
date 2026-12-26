@@ -8,7 +8,7 @@ import {
 import {isIPv4} from 'node:net';
 import {posix as path} from 'node:path';
 
-const root = '/opt/psina';
+const root = '/srv/psina';
 const postgres = root + '/payload/postgres';
 const server = root + '/payload/bin/psina-server';
 const cluster = root + '/db/data';
@@ -270,7 +270,7 @@ function state(key,c) {
     reload:values.NeedDaemonReload==='yes'};
 }
 function inspect(c) {
-  directory('/opt');
+  directory('/srv');
   directory(units);
   if (stat(root)) directory(root);
   else requireState(!c.owned,'installation_missing');
@@ -355,7 +355,7 @@ export function platform(action,c) {
       && c.dbPort>=1024 && c.dbPort<=65535 && Number.isInteger(c.port)
       && c.port>=1024 && c.port<=65535 && c.dbPort!==c.port,'invalid_linux_configuration');
     if (action==='inspect') return inspect(c);
-    directory('/opt');
+    directory('/srv');
     directory(root);
     if (action==='protect') return secure(root,{uid:0,gid:0},0o700,true);
     requireState(c.owned,'installation_unowned');

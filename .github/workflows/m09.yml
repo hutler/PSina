@@ -45,7 +45,7 @@ jobs:
       - name: Ubuntu offline installer and systemd services
         if: runner.os == 'Linux'
         run: |
-          stat -c '%U %G %a' /opt
+          stat -c '%U %G %a' /srv
           dir="$RUNNER_TEMP/psina-a09"
           sudo chown root:root "$dir/tls/key.pem"
           sudo systemd-run --wait --pipe --collect -p IPAddressDeny=any -p IPAddressAllow=localhost \
@@ -65,8 +65,9 @@ jobs:
             ForEach-Object {Join-Path 'C:\Program Files\PSina\payload' $_}
           $group='PSina-offline-'+[guid]::NewGuid().ToString()
           try {
+            Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,Enabled
             foreach ($program in $programs) {
-              New-NetFirewallRule -Group $group -DisplayName $group -Direction Outbound -Program $program -Action Block -Profile Any -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.255','::/0' | Out-Null
+              New-NetFirewallRule -Group $group -DisplayName $group -Direction Outbound -Program $program -Action Block -Profile Any -RemoteAddress '1.0.0.0-126.255.255.255','128.0.0.0-223.255.255.255','2000::/3','fc00::/7','fe80::/10' | Out-Null
             }
             if ((Get-NetFirewallRule -Group $group -PolicyStore ActiveStore).Count -ne $programs.Count) {throw 'missing isolation'}
             & $node scripts/test-install.mjs $dir --disposable-github-vm

@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {request} from 'node:https';
 
 export const windows=process.platform==='win32';
-export const root=windows?'C:\\Program Files\\PSina':'/opt/psina';
+export const root=windows?'C:\\Program Files\\PSina':'/srv/psina';
 export const trust=dirname(fileURLToPath(new URL('../verify.mjs',import.meta.url)));
 export const phases=['claimed','files','cluster','database','configured','ready','removed'];
 export const sha=data=>createHash('sha256').update(data).digest('hex');
