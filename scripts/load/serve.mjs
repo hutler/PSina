@@ -159,6 +159,11 @@ async function host(db,c,root,callback){
 }
 export async function serve(c,smoke){
   mkdirSync(c.out,{mode:0o700});
-  await withPostgres(db=>host(db,c,restricted(db.root),smoke));
+  await withPostgres(db=>{
+    // Apply the owner ACL to an empty workspace, never to the live database tree.
+    const workspace=join(db.root,'load');
+    mkdirSync(workspace,{mode:0o700});
+    return host(db,c,restricted(workspace),smoke);
+  });
 }
 if(isMain(import.meta.url))await guarded(()=>serve(read(process.argv[2])));

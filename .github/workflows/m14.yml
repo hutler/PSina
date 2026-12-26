@@ -58,20 +58,23 @@ jobs:
       - name: Build PSina and Smelter with their locked dependencies
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --locked --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
           npm --prefix product/web ci --no-audit --no-fund
           npm --prefix product/web run build
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter
-      - uses: ./.github/actions/candidate
-        if: inputs.frozen
-        with:
-          candidate: RC-${{ matrix.os }}
       - name: Exercise Smelter server regressions and prepare the native fixture test
         working-directory: product
         run: |
           cargo test --locked -p smelter --bin smelter server::
+      - uses: ./.github/actions/candidate
+        if: inputs.frozen
+        with:
+          candidate: RC-${{ matrix.os }}
       - name: A14 project roles, streams, exact channel packages and recovery
         run: node scripts/test-smelter.mjs
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs
       - name: Keep receipts and version evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -80,6 +83,3 @@ jobs:
             ${{ runner.temp }}/smelter.json
             ${{ runner.temp }}/maintenance-smelter.json
           if-no-files-found: error
-      - name: Verify that the tested candidate is unchanged
-        if: inputs.frozen
-        run: node scripts/rc/assert.mjs

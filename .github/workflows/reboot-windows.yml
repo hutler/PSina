@@ -64,13 +64,14 @@ jobs:
           cargo fetch --locked
           npm ci --no-audit --no-fund --ignore-scripts
           # Keep MSVC's static CRT confined to the target, not host proc macros.
-          cargo build --frozen --quiet --target x86_64-pc-windows-msvc --bin psina --example lab-cert
+          cargo build --frozen --quiet --target x86_64-pc-windows-msvc --example lab-cert
           $bin = 'target\x86_64-pc-windows-msvc\debug'
           New-Item 'target\debug' -ItemType Directory -Force | Out-Null
           if ('${{ inputs.frozen }}' -eq 'true') {
             $full = Join-Path $env:RUNNER_TEMP 'rc'
             node scripts/rc/assert.mjs
           } else {
+            cargo build --frozen --quiet --target x86_64-pc-windows-msvc --bin psina
             Copy-Item -LiteralPath "$bin\psina.exe" -Destination 'target\debug\psina.exe'
             $full = Join-Path $env:RUNNER_TEMP 'a09-verified'
             node scripts/bundle/build.mjs $full

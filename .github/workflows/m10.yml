@@ -50,7 +50,7 @@ jobs:
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
           node -v
           rustc -V
-          git -C product rev-parse HEAD
+          test "$(git -C product rev-parse HEAD)" = 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
           git -C product apply --index ../adapters/lode/core.patch
           git -C product apply --index ../adapters/lode/desk.patch
           git -C product apply --index ../adapters/lode/unreal.patch
@@ -62,7 +62,7 @@ jobs:
           test "$(git -C product rev-parse "$tree:unreal")" = 4b2a92007492f603f3080cbd5e8bd4b4c2290692
           sha256sum adapters/lode/*.patch
           npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --locked --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
       - name: Lode format, Clippy and build
         working-directory: product/lode
         run: |
@@ -79,11 +79,6 @@ jobs:
         run: LODE_SOURCE=product/lode node scripts/test-lode-migration.mjs
       - name: T102 to T104 two servers, actual OIDC, CLI, ACL, shelf, revoke and rollback
         run: LODE_BIN=product/lode/target/debug node scripts/test-lode.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: A10-${{ matrix.os }}
-          path: ${{ runner.temp }}/maintenance-lode.json
-          if-no-files-found: error
       - name: Lode workspace regression
         working-directory: product/lode
         run: |
@@ -112,3 +107,8 @@ jobs:
       - name: Verify that the tested candidate is unchanged
         if: inputs.frozen
         run: node scripts/rc/assert.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A10-${{ matrix.os }}
+          path: ${{ runner.temp }}/maintenance-lode.json
+          if-no-files-found: error

@@ -27,25 +27,30 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Prepare the guest dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage ubuntu-keyring acl
+          cargo fetch --locked
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --frozen --quiet --example lab-cert
       - uses: ./.github/actions/candidate
         if: inputs.frozen
         with:
           candidate: RC-ubuntu-24.04
       - name: Prepare the disposable lab medium
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage ubuntu-keyring acl
-          cargo fetch --locked
-          npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --frozen --quiet --bin psina --example lab-cert
           if [[ "${{ inputs.frozen }}" == "true" ]]; then
             cp -R "$RUNNER_TEMP/rc" "$RUNNER_TEMP/a09-medium"
             rm "$RUNNER_TEMP/a09-medium/candidate.tar.gz"
           else
+            cargo build --frozen --quiet --bin psina
             node scripts/bundle/build.mjs "$RUNNER_TEMP/a09-medium"
           fi
       - name: Install offline, reboot only the QEMU guest and verify automatic startup
         run: bash scripts/reboot/linux-run.sh
+      - if: inputs.frozen
+        run: node scripts/rc/assert.mjs
       - name: Publish only sanitized reboot evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

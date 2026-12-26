@@ -68,6 +68,7 @@ jobs:
           cargo fmt --all --check
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: binaries
+        if: inputs.frozen != true
         with:
           key: ops-v1-${{ runner.os }}-${{ hashFiles('Cargo.*','src/**','examples/**','migrations/**','web/**','build.rs') }}
           path: |
@@ -75,9 +76,9 @@ jobs:
             target/debug/examples/lab-cert*
       - name: Compile PSina and ephemeral certificate fixtures
         if: steps.binaries.outputs.cache-hit != 'true'
-        run: cargo build --locked --quiet --bin psina --example lab-cert
+        run: cargo build --locked --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: steps.binaries.outputs.cache-hit != 'true'
+        if: inputs.frozen != true && steps.binaries.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.binaries.outputs.cache-primary-key }}
           path: |
@@ -96,6 +97,7 @@ jobs:
           persist-credentials: false
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         id: previous
+        if: inputs.frozen != true
         with:
           key: ops-prior-${{ runner.os }}-65118f26c91d9d67b2e18c593a0cc01a0ed9fd47
           path: prior/target/debug/psina*
@@ -108,10 +110,27 @@ jobs:
         run: |
           # Detach the lab binaries from Cargo's hard links before validating operator inputs.
           for bin in {prior/,}target/debug/psina${{ runner.os == 'Windows' && '.exe' || '' }}; do
+            # The signed candidate is already a private copy made by the candidate action.
+            if [[ "${{ inputs.frozen }}" == true && "$bin" != prior/* ]]; then continue; fi
             cp "$bin" "$bin.stage"
             mv "$bin.stage" "$bin"
           done
           node scripts/test-ops-recovery.mjs
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: |
+          node scripts/rc/assert.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const read=path=>JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,path),'utf8'));
+          const {upgrade,os}=read('recovery.json');
+          const pkg=read('rc/trusted/index.json').packages['${{ matrix.os }}'];
+          const successful=upgrade.trials.filter(t=>t.mode==='success');
+          assert.ok(os===process.platform && successful.length===1 && successful[0].login &&
+            successful[0].sha256===pkg.binarySha256);
+          JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: A15-${{ matrix.os }}
@@ -119,6 +138,3 @@ jobs:
             ${{ runner.temp }}/diagnostics.json
             ${{ runner.temp }}/recovery.json
           if-no-files-found: error
-      - name: Verify that the tested candidate is unchanged
-        if: inputs.frozen
-        run: node scripts/rc/assert.mjs

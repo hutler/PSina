@@ -18,7 +18,7 @@ export class Failure extends Error{}
 export function check(value,code){if(!value)throw new Failure(code)}
 export async function guarded(fn){
   try{await fn()}catch(e){
-    console.error(JSON.stringify({reason:e instanceof Failure?e.message:'load_failed',
+    console.error(JSON.stringify({reason:e instanceof Failure?e.message:e.message==='test_acl'?'test_acl':'load_failed',
       state:/^[0-9A-Z_]{4,24}$/.test(e.code??'')?e.code:undefined,
       line:e.stack?.match(/(common|serve|fixture|generate|smoke|evaluate)\.mjs:\d+/)?.[0]}));
     process.exitCode=1;

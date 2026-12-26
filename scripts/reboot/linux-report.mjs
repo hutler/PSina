@@ -11,12 +11,16 @@ try {
   throw Error('missing_guest_report');
 }
 if(/^[a-z0-9_-]{1,100}$/.test(guest?.failure??''))throw Error('guest_'+guest.failure);
-const manifest=createHash('sha256').update(readFileSync(join(medium,'delivery','manifest.json'))).digest('hex');
+const bytes=readFileSync(join(medium,'delivery','manifest.json'));
+const manifest=createHash('sha256').update(bytes).digest('hex');
+const files=new Map(JSON.parse(bytes).files.map(f=>[f.path,f.sha256]));
+const binarySha256=files.get('bin/psina-server'),nodeSha256=files.get('bin/node')??null;
+if(!binarySha256 || binarySha256!==files.get('bin/psina'))throw Error('wrong_medium');
 const imageSha256=readFileSync(join(vm,'image.sha256'),'ascii').slice(0,64);
 const required={phase:'after-boot',os:'linux',version:'1.0.0-rc.1',manifest,bootTested:true,
   bootSource:'boot_id',bootChanged:true,app:'running',db:'running',isolated:true,
   automatic:true,live:true,ready:true,signIns:2,sameOwner:true,sameKid:true,
-  sameCluster:true,sameLedger:true,sameSnapshot:true};
+  sameCluster:true,sameLedger:true,sameSnapshot:true,binarySha256,nodeSha256};
 if(rc!=='0' || !['kvm','tcg'].includes(engine) ||
     !Object.entries(required).every(([key,value])=>guest?.[key]===value) ||
     !Array.isArray(guest.repeatedPlan) || guest.repeatedPlan.length)throw Error('invalid_guest_report');

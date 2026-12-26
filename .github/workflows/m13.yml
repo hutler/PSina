@@ -65,7 +65,7 @@ jobs:
       - name: Build PSina and isolated Shnir executables for schemas 4 and 5
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --locked --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
           cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir
@@ -89,6 +89,9 @@ jobs:
           JS
       - name: Shnir operations and storage regression
         run: cargo test --manifest-path product/Cargo.toml --locked --quiet -p shnir-ops -p shnir-store
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: A13-${{ matrix.os }}
@@ -96,6 +99,3 @@ jobs:
             ${{ runner.temp }}/shnir.json
             ${{ runner.temp }}/maintenance-shnir.json
           if-no-files-found: error
-      - name: Verify that the tested candidate is unchanged
-        if: inputs.frozen
-        run: node scripts/rc/assert.mjs

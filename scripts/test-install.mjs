@@ -17,11 +17,12 @@ const toolkit=join(medium,'trusted','install');
 const {root,windows,sha,snapshot:installedSnapshot,health}=await import(pathToFileURL(join(toolkit,'plan.mjs')));
 const {platform}=await import(pathToFileURL(join(toolkit,windows?'windows.mjs':'linux.mjs')));
 const file=join(medium,'node.json'),bundle=join(medium,'delivery'),tls=join(medium,'tls');
-const c={version:'1.0.0-rc.1',root,bundle,tls,host:'127.0.0.1',serverName:'127.0.0.1',port:18443,dbPort:15432};
+const c={version:'1.0.0-rc.1',root,bundle,tls,host:'127.0.0.1',serverName:'127.0.0.1',port:18443,dbPort:15432,
+  integration:{adapterCA:join(tls,'adapter-ca.pem'),adapterPort:18444}};
 const save=()=>writeFileSync(file,JSON.stringify(c),{mode:0o600});
 const check=(condition,code)=>{if(!condition)throw Error(code)};
 const info=data=>console.log(JSON.stringify({A09:process.platform,...data}));
-const run=(exe,args)=>spawnSync(exe,args,{cwd:medium,encoding:'utf8',timeout:420000,windowsHide:true});
+const run=(exe,args)=>spawnSync(exe,args,{cwd:medium,encoding:'utf8',timeout:phase?900000:420000,windowsHide:true});
 const step=(action,goal,approval,pause,expected)=>{
   const start=Date.now();
   const result=run(process.execPath,[join(toolkit,'main.mjs'),action,file,goal,approval,pause].filter(Boolean));
@@ -40,6 +41,26 @@ const apply=(goal,approval)=>step('apply',goal,approval);
 const status=()=>step('status');
 const proof=()=>platform('proof',{...c,keyPath:join(tls,'key.pem'),owned:true,phase:'ready'});
 const hash=path=>sha(readFileSync(path));
+// Inspect the installed copy only after successful verification by the separate
+// toolkit. The guest bootstrap interpreter must not stand in for the RC runtime.
+function installedFiles(){
+  const payload=join(root,'payload');
+  const sbom=JSON.parse(readFileSync(join(payload,'sbom.json')));
+  const ext=windows?'.exe':'';
+  const binarySha256=hash(join(payload,'bin','psina-server'+ext));
+  check(binarySha256===hash(join(payload,'bin','psina'+ext)),'binary_mismatch');
+  const conf=JSON.parse(readFileSync(join(root,'app','server.json')));
+  check(conf.adapter_listen===c.host+':'+c.integration.adapterPort && existsSync(conf.external_dir) &&
+    hash(conf.adapter_ca_file)===hash(c.integration.adapterCA),'integration_config');
+  if(sbom.format==='psina-lab-sbom-v1')return {binarySha256,nodeSha256:null};
+  check(sbom.format==='psina-rc-sbom-v1' && sbom.psina.profile==='release','unexpected_sbom');
+  const node=join(payload,'bin','node'+ext);
+  const nodeSha256=hash(node);
+  check(nodeSha256===sbom.node.sha256 && /^v24\.\d+\.\d+$/.test(sbom.node.version),'bundled_node_hash');
+  const version=run(node,['--version']);
+  check(version.status===0 && version.stdout.trim()===sbom.node.version,'bundled_node_unavailable');
+  return {binarySha256,nodeSha256};
+}
 const ledger=()=>hash(join(root,'state.json'));
 const cluster=()=>readFileSync(join(root,'db','data','global','pg_control')).subarray(0,8).toString('hex');
 const ca=readFileSync(join(tls,'ca.pem'));
@@ -131,7 +152,7 @@ async function beforeBoot(){
   // Keep only one unused recovery code, inside the installer-protected admin directory.
   credentials.codes.length=1;
   writeFileSync(checkpoint,JSON.stringify({boot,manifest,kid,credentials,owner,
-    ledger:ledger(),cluster:cluster(),snapshot:installedSnapshot({kid})}),
+    ledger:ledger(),cluster:cluster(),snapshot:installedSnapshot({...c,kid})}),
     {flag:'wx',mode:0o600,flush:true});
   info({phase,automatic:true,live:true,ready:true,ownerLogin:true});
 }
@@ -154,7 +175,7 @@ async function afterBoot(){
   check(repeat.manifestSha256===saved.manifest && !repeat.steps.length,'nonempty_plan');
   check(current.kid===saved.kid,'changed_signing_key');
   check(cluster()===saved.cluster && ledger()===saved.ledger &&
-    installedSnapshot(current)===saved.snapshot,'changed_installation');
+    installedSnapshot({...c,kid:current.kid})===saved.snapshot,'changed_installation');
   check(saved.owner===await loginOwner(saved.credentials),'changed_owner');
   unlinkSync(checkpoint);
   const evidence={phase,os:process.platform,version:repeat.version,manifest:saved.manifest,
@@ -162,7 +183,7 @@ async function afterBoot(){
     beforeBootSha256:sha(saved.boot),afterBootSha256:sha(boot),bootChanged:true,
     app:current.services.app,db:current.services.db,isolated:true,automatic:true,live:true,ready:true,
     signIns:2,sameOwner:true,sameKid:true,sameCluster:true,sameLedger:true,sameSnapshot:true,
-    repeatedPlan:repeat.steps};
+    repeatedPlan:repeat.steps,...installedFiles()};
   mkdirSync(join(medium,'evidence'),{recursive:true});
   writeFileSync(join(medium,'evidence','report.json'),JSON.stringify(evidence),{flag:'wx',flush:true});
   info(evidence);
@@ -170,9 +191,6 @@ async function afterBoot(){
 async function test(){
   check(!existsSync(root),'nonempty_runner');
   mkdirSync(join(medium,'evidence'));
-  if(existsSync(join(tls,'adapter-ca.pem'))){
-    c.integration={adapterCA:join(tls,'adapter-ca.pem'),adapterPort:18444};
-  }
   const manifest=join(bundle,'manifest.json'),sig=join(bundle,'manifest.sig');
   const bad=join(bundle,'web','index.html');
   save();
@@ -202,9 +220,11 @@ async function test(){
   }finally{await new Promise(resolve=>foreign.close(resolve))}
   const first=plan();
   check(first.manifestSha256===hash(manifest) && first.planId===plan().planId,'plan_not_stable');
-  c.port++;save();
+  // 18444 is the mTLS listener. A valid but different TLS endpoint must
+  // reach the stale-plan check, not fail earlier as a duplicate port.
+  c.port+=2;save();
   step('apply','install',first.planId,null,'stale_plan');
-  c.port--;save();
+  c.port-=2;save();
   check(!existsSync(root),'plan_wrote_to_target');
   info({preflight:'pass',signature:'rejected',tamper:'rejected',stale:'rejected',planWrites:0,manifest:first.manifestSha256});
   const stopped=step('apply','install',first.planId,'--through-cluster');
@@ -216,12 +236,11 @@ async function test(){
   info({interrupted:'cluster',resume:resumed.steps});
   const database=step('apply','install',resumed.planId,'--through-database');
   check(database.paused && database.phase==='database' && !existsSync(join(root,'app','signing')),'database_checkpoint');
-  const installed=apply('install',plan().planId);
-  if(c.integration){
-    const conf=JSON.parse(readFileSync(join(root,'app','server.json')));
-    check(conf.adapter_listen===c.host+':18444' && existsSync(conf.external_dir) &&
-      hash(conf.adapter_ca_file)===hash(c.integration.adapterCA),'integration_config');
-  }
+  const afterPause=plan();
+  check(afterPause.phase==='database' && afterPause.steps.join(',')==='configure,start-app' &&
+    before===cluster(),'database_resume');
+  const installed=apply('install',afterPause.planId);
+  const media=installedFiles();
   check(installed.live && installed.ready && installed.services.automatic && before===cluster(),'install_failed');
   const identities=proof();
   check(identities.isolated && identities.automatic,'privileges');
@@ -246,12 +265,13 @@ async function test(){
   check(!removed.live && !removed.ready && removed.services.app==='absent' &&
     removed.services.db==='absent' && snapshot()===saved,'removal_failed');
   const final=status();
-  const evidence={manifest:first.manifestSha256,os:process.platform,version:first.version,automatic:true,
+  const evidence={manifest:first.manifestSha256,os:process.platform,version:first.version,automatic:true,...media,
     bootTested:false,independentIdentities:[identities.appUser,identities.dbUser],
     owner,signIns:3,unchanged:true,appAndDatabaseRestarted:true,retained:true,history:final.history,
     access:{isolated:identities.isolated,app:identities.appUser,db:identities.dbUser,adminSecrets:'administrators_only'},
     preflight:{writes:0,corruptSignature:'rejected',tamper:'rejected',stalePlan:'rejected',portConflict:'rejected'},
-    initialPlan:first.steps,resumedPlan:resumed.steps,repeatedPlan:repeat.steps,live:true,ready:true};
+    initialPlan:first.steps,resumedPlan:resumed.steps,databaseResume:afterPause.steps,
+    repeatedPlan:repeat.steps,live:true,ready:true};
   for(const [name,value] of [['manifest.json',readFileSync(manifest)],['report.json',JSON.stringify(evidence)]]){
     writeFileSync(join(medium,'evidence',name),value,{flag:'wx'});
   }

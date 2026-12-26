@@ -1,4 +1,4 @@
-// Read only the four successful product runs for the exact main revision.
+// Use successful product runs on main or the four frozen workflows in the current run.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -7,16 +7,17 @@ import {join} from 'node:path';
 
 const {GITHUB_SHA:commit,GITHUB_REPOSITORY:repo,RUNNER_TEMP:temp}=process.env;
 const api=path=>execFileSync('gh',['api','repos/'+repo+'/actions/'+path],{maxBuffer:5242880});
-const runs=JSON.parse(api('runs?event=push&branch=main&head_sha='+commit+'&per_page=100')).workflow_runs;
+const frozen=process.argv[2]==='--candidate';
+const runs=frozen?[]:JSON.parse(api('runs?event=push&branch=main&head_sha='+commit+'&per_page=100')).workflow_runs;
 const products={10:'lode',11:'potaskuha',13:'shnir',14:'smelter'};
 const evidence=[];
 const dir=mkdtempSync(join(temp,'maintenance-'));
 try{
   for(const [phase,product] of Object.entries(products)){
-    const run=runs.find(r=>r.path==='.github/workflows/m'+phase+'.yml' && r.head_sha===commit &&
+    const run=frozen?{id:process.env.GITHUB_RUN_ID}:runs.find(r=>r.path==='.github/workflows/m'+phase+'.yml' && r.head_sha===commit &&
       r.event==='push' && r.head_branch==='main' && r.conclusion==='success');
     assert.ok(run,'Missing successful main run for '+product);
-    const artifacts=JSON.parse(api('runs/'+run.id+'/artifacts')).artifacts;
+    const artifacts=JSON.parse(api('runs/'+run.id+'/artifacts?per_page=100')).artifacts;
     for(const [label,os] of [['ubuntu-24.04','linux'],['windows-2022','win32']]){
       const matches=artifacts.filter(a=>a.name==='A'+phase+'-'+label && !a.expired);
       assert.equal(matches.length,1);

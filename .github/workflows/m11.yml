@@ -63,7 +63,7 @@ jobs:
       - name: Build PSina and isolated store drivers for schema 6 and 7
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --locked --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
           cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p potask-store --example legacy
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p potask-store --example psina
       - uses: ./.github/actions/candidate
@@ -72,11 +72,6 @@ jobs:
           candidate: RC-${{ matrix.os }}
       - name: A11 upgrade, two identities, team scope, live revocation, lease expiry and rollback
         run: node scripts/test-potask.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: A11-${{ matrix.os }}
-          path: ${{ runner.temp }}/maintenance-potaskuha.json
-          if-no-files-found: error
       - name: POTaskUHA regression, web, workspace, upgrade, SDK and smoke load
         working-directory: product
         run: |
@@ -85,3 +80,8 @@ jobs:
       - name: Verify that the tested candidate is unchanged
         if: inputs.frozen
         run: node scripts/rc/assert.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A11-${{ matrix.os }}
+          path: ${{ runner.temp }}/maintenance-potaskuha.json
+          if-no-files-found: error

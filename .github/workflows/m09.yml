@@ -42,7 +42,7 @@ jobs:
           rustc -V
           cargo fetch --locked
           npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --frozen --quiet --bin psina --example lab-cert
+          cargo build --frozen --quiet --example lab-cert
           node --test tests/bundle/*.test.mjs
       - uses: ./.github/actions/candidate
         if: inputs.frozen
@@ -54,6 +54,7 @@ jobs:
             mkdir "$RUNNER_TEMP/psina-a09"
             cp -R "$RUNNER_TEMP/rc/delivery" "$RUNNER_TEMP/rc/trusted" "$RUNNER_TEMP/psina-a09/"
           else
+            cargo build --frozen --quiet --bin psina
             node scripts/bundle/build.mjs "$RUNNER_TEMP/psina-a09"
           fi
           target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
@@ -78,7 +79,7 @@ jobs:
           icacls.exe "$dir\tls\key.pem" /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'
           if ($LASTEXITCODE) {throw 'cannot protect input'}
           $programs=@($node,"$dir\delivery\bin\psina-server.exe")
-          $programs+=@('bin\psina-server.exe','bin\psina.exe','postgres\bin\initdb.exe','postgres\bin\pg_ctl.exe','postgres\bin\postgres.exe') |
+          $programs+=@('bin\psina-server.exe','bin\psina.exe','bin\node.exe','postgres\bin\initdb.exe','postgres\bin\pg_ctl.exe','postgres\bin\postgres.exe') |
             ForEach-Object {Join-Path 'C:\Program Files\PSina\payload' $_}
           $group='PSina-offline-'+[guid]::NewGuid().ToString()
           try {

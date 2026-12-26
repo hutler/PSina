@@ -19,12 +19,16 @@ if(rc!=='0' || !['kvm','tcg'].includes(engine) || !report?.startsWith('A09 repor
 let guest;
 try {guest=JSON.parse(report.slice('A09 report '.length))}
 catch {throw Error('malformed_guest_report')}
-const manifest=createHash('sha256').update(readFileSync(join(stage,'delivery','manifest.json'))).digest('hex');
+const bytes=readFileSync(join(stage,'delivery','manifest.json'));
+const manifest=createHash('sha256').update(bytes).digest('hex');
+const files=new Map(JSON.parse(bytes).files.map(f=>[f.path,f.sha256]));
+const binarySha256=files.get('bin/psina-server.exe'),nodeSha256=files.get('bin/node.exe')??null;
+if(!binarySha256 || binarySha256!==files.get('bin/psina.exe'))throw Error('wrong_medium');
 const imageSha256=readFileSync(join(vm,'windows.sha256'),'ascii').trim();
 const required={phase:'after-boot',os:'win32',version:'1.0.0-rc.1',manifest,bootTested:true,
   bootSource:'LastBootUpTimeUTC',bootChanged:true,app:'running',db:'running',isolated:true,
   automatic:true,live:true,ready:true,signIns:2,sameOwner:true,sameKid:true,
-  sameCluster:true,sameLedger:true,sameSnapshot:true};
+  sameCluster:true,sameLedger:true,sameSnapshot:true,binarySha256,nodeSha256};
 if(!Object.entries(required).every(([key,value])=>guest?.[key]===value) ||
    !Array.isArray(guest.repeatedPlan) || guest.repeatedPlan.length)throw Error('invalid_guest_report');
 const {beforeBootSha256,afterBootSha256}=guest;

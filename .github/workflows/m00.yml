@@ -92,7 +92,7 @@ jobs:
           cargo test --frozen --quiet --test lab
           cargo clippy --frozen --quiet --all-targets -- -D warnings
           git diff --exit-code
-      - run: cargo build --frozen --quiet --bin psina --example lab-cert
+      - run: cargo build --frozen --quiet --example lab-cert ${{ inputs.frozen != true && '--bin psina' || '' }}
       - uses: ./.github/actions/candidate
         if: inputs.frozen
         with:
@@ -177,14 +177,16 @@ jobs:
         run: |
           node scripts/test-interfaces.mjs
           git diff --exit-code
+      - name: Verify that the tested candidate is unchanged
+        if: inputs.frozen
+        run: node scripts/rc/assert.mjs
       - name: Publish synthetic A08 screenshots and response examples
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: A08-${{ matrix.os }}-${{ matrix.pass }}
           path: |
-            target/a08/portal-*.png
-            target/a08/examples-*.json
+            target/a08/portal-390.png
+            target/a08/portal-1440.png
+            target/a08/examples-390.json
+            target/a08/examples-1440.json
           if-no-files-found: error
-      - name: Verify that the tested candidate is unchanged
-        if: inputs.frozen
-        run: node scripts/rc/assert.mjs
