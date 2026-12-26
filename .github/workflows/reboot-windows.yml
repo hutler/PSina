@@ -52,8 +52,15 @@ jobs:
           $bin = 'target\x86_64-pc-windows-msvc\debug'
           New-Item 'target\debug' -ItemType Directory -Force | Out-Null
           Copy-Item -LiteralPath "$bin\psina.exe" -Destination 'target\debug\psina.exe'
+          $full = Join-Path $env:RUNNER_TEMP 'a09-verified'
+          node scripts/bundle/build.mjs $full
+          # Physically omit the native database tree before the upload action sees it.
           $out = Join-Path $env:RUNNER_TEMP 'a09-transfer'
-          node scripts/bundle/build.mjs $out
+          New-Item "$out\delivery","$out\trusted" -ItemType Directory -Force | Out-Null
+          foreach ($item in 'bin','docs','licenses','migrations','tools','web','sbom.json','manifest.json','manifest.sig') {
+            Copy-Item -LiteralPath "$full\delivery\$item" -Recurse -Destination "$out\delivery"
+          }
+          Copy-Item -LiteralPath "$full\trusted\release.spki.der" -Destination "$out\trusted"
           Copy-Item -LiteralPath "$bin\examples\lab-cert.exe" -Destination $out
           $node = (Get-Command node.exe).Source
           "node_version=$(& $node --version)" >> $env:GITHUB_OUTPUT
@@ -65,11 +72,7 @@ jobs:
           name: a09-transfer-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/a09-transfer/delivery
-            !${{ runner.temp }}/a09-transfer/delivery/postgres/**
-            ${{ runner.temp }}/a09-transfer/trusted/release.spki.der
-            ${{ runner.temp }}/a09-transfer/lab-cert.exe
+          path: ${{ runner.temp }}/a09-transfer
 
   guest:
     needs: build
