@@ -3,11 +3,36 @@ on:
   push:
     branches: [main, 'm15/**']
   workflow_dispatch:
+    inputs:
+      acceptance:
+        description: Check all eight maintenance reports for this main commit
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  evidence:
+    if: github.event_name == 'workflow_dispatch' && inputs.acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: A15 verify product artifacts and recovery objectives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/accept-maintenance.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A15-maintenance
+          path: ${{ runner.temp }}/maintenance.json
+          if-no-files-found: error
   operations:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
