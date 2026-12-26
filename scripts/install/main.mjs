@@ -1,6 +1,6 @@
 // Run from the operator's separately trusted toolkit, never from delivery.
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chmodSync,closeSync,constants,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync,
+import {chmodSync,closeSync,existsSync,fsyncSync,mkdirSync,openSync,
   readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -32,7 +32,8 @@ function copyPayload(c,proof) {
     for(const name of [...files,'manifest.json','manifest.sig']){
       const dest=join(stage,name);
       mkdirSync(dirname(dest),{recursive:true,mode:0o755});
-      copyFileSync(join(c.bundle,name),dest,constants.COPYFILE_EXCL);
+      // Never import source ownership, ACLs or alternate streams from the carrier.
+      writeFileSync(dest,readFileSync(join(c.bundle,name)),{flag:'wx',mode:0o600});
       if(!windows)chmodSync(dest,/^(postgres\/)?bin\//.test(name)?0o755:0o644);
     }
     if(!windows)chmodSync(stage,0o755);

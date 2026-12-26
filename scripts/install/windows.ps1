@@ -46,7 +46,7 @@ function Assert-PsinaAccess([string]$Path,[string]$Reader,[switch]$CanWrite,[swi
     Assert-PsinaPath $Path
     $acl = Get-Acl -LiteralPath $Path
     $allowed = $admins
-    if ($Source) { $allowed += $operator.User.Value }
+    if ($Source -or $Parent) { $allowed += $operator.User.Value }
     if ($Parent) { $allowed += $trustedInstaller }
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin ($allowed + @($operator.User.Value,$Reader))) { throw 'owner' }
@@ -197,6 +197,18 @@ try {
     }
     [Console]::Out.WriteLine((ConvertTo-Json -InputObject $reply -Depth 4 -Compress))
 } catch {
+    if ($failure -in @('installation_permissions','service_acl_invalid','application_permissions','secret_permissions')) {
+        $reason = switch ($_.Exception.Message) {
+            'owner' { 'owner' }
+            'reparse' { 'reparse' }
+            'unexpected access' { 'access' }
+            'unexpected inheritance' { 'inheritance' }
+            'missing access' { 'missing' }
+            'write' { 'write' }
+            default { 'query' }
+        }
+        if ($failure -ne 'secret_permissions') { $failure += "_$reason" }
+    }
     [Console]::Error.WriteLine($failure)
     exit 1
 }

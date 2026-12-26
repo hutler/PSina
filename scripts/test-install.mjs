@@ -159,7 +159,10 @@ async function test(){
   const final=status();
   const evidence={manifest:first.manifestSha256,os:process.platform,version:first.version,automatic:true,
     bootTested:false,independentIdentities:[identities.appUser,identities.dbUser],
-    owner,signIns:3,unchanged:true,appAndDatabaseRestarted:true,retained:true,history:final.history};
+    owner,signIns:3,unchanged:true,appAndDatabaseRestarted:true,retained:true,history:final.history,
+    access:{isolated:identities.isolated,app:identities.appUser,db:identities.dbUser,adminSecrets:'administrators_only'},
+    preflight:{writes:0,corruptSignature:'rejected',tamper:'rejected',stalePlan:'rejected',portConflict:'rejected'},
+    initialPlan:first.steps,resumedPlan:resumed.steps,repeatedPlan:repeat.steps,live:true,ready:true};
   for(const [name,value] of [['manifest.json',readFileSync(manifest)],['report.json',JSON.stringify(evidence)]]){
     writeFileSync(join(medium,'evidence',name),value,{flag:'wx'});
   }

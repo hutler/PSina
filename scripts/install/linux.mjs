@@ -141,8 +141,11 @@ function payload(dir=root+'/payload') {
     const file = path.join(dir,name);
     const item = stat(file);
     if (item?.isDirectory()) payload(file);
-    else requireState(item?.isFile() && item.uid===0 && item.nlink===1 &&
-      !(item.mode & 0o7022),'unsafe_payload');
+    else {
+      requireState(item?.isFile() && item.nlink===1,'unsafe_payload');
+      requireState(item.uid===0,'unsafe_payload_owner');
+      requireState(!(item.mode & 0o7022),'unsafe_payload_mode');
+    }
   }
 }
 
