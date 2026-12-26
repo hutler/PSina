@@ -1,0 +1,13 @@
+diff --git a/lode/crates/lode-cli/tests/import_svn.rs b/lode/crates/lode-cli/tests/import_svn.rs
+--- a/lode/crates/lode-cli/tests/import_svn.rs
++++ b/lode/crates/lode-cli/tests/import_svn.rs
+@@ -174,3 +174,3 @@
+     r.svn(&["add", "-q", "a.txt", "run.sh", "dir", "odd name #1.txt"]);
+-    r.svn(&["propset", "-q", "svn:executable", "*", "run.sh"]);
++    r.svn(&["propset", "-q", "svn:executable", "yes", "run.sh"]);
+     #[cfg(unix)]
+@@ -213,3 +213,3 @@
+     // Executable bit set on an existing file, and a replaced file.
+-    r.svn(&["propset", "-q", "svn:executable", "*", "renamed.txt"]);
++    r.svn(&["propset", "-q", "svn:executable", "yes", "renamed.txt"]);
+     r.svn(&["rm", "-q", "dir/b.txt"]);

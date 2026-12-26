@@ -70,7 +70,16 @@ jobs:
         run: LODE_BIN=product/lode/target/debug node scripts/test-lode.mjs
       - name: Lode workspace regression
         working-directory: product/lode
-        run: cargo test --locked --workspace --quiet
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]] && ! (command -v svn && command -v svnadmin); then
+            sudo apt-get update -qq
+            sudo apt-get install -y subversion
+          fi
+          svn --version --quiet
+          svnadmin --version --quiet
+          git -C .. apply --index ../adapters/lode/svn-test.patch
+          cargo test --locked -p lode-cli --test import_svn -- --nocapture
+          cargo test --locked --workspace --quiet --no-fail-fast
       - name: T105 pinned Desk service, real browser callback, profile change and revocation
         if: runner.os == 'Linux'
         run: |
