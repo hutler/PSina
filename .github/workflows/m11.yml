@@ -19,6 +19,7 @@ jobs:
       run:
         shell: bash
     env:
+      PSINA_MAINTENANCE: '1'
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -61,6 +62,11 @@ jobs:
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p potask-store --example psina
       - name: A11 upgrade, two identities, team scope, live revocation, lease expiry and rollback
         run: node scripts/test-potask.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A11-${{ matrix.os }}
+          path: ${{ runner.temp }}/maintenance-potaskuha.json
+          if-no-files-found: error
       - name: POTaskUHA regression, web, workspace, upgrade, SDK and smoke load
         working-directory: product
         run: |

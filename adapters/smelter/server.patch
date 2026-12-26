@@ -1,0 +1,717 @@
+diff --git a/crates/smelter/src/main.rs b/crates/smelter/src/main.rs
+index 970b1eb..44083c2 100644
+--- a/crates/smelter/src/main.rs
++++ b/crates/smelter/src/main.rs
+@@ -16,5 +16,10 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
+ 
+ #[tokio::main]
+ async fn start() -> anyhow::Result<std::process::ExitCode> {
++    let args: Vec<_> = std::env::args_os().collect();
++    if args.len() == 3 && args[1] == "psina-stdio" {
++        server::psina::serve(std::path::Path::new(&args[2])).await?;
++        return Ok(std::process::ExitCode::SUCCESS);
++    }
+     cli::execute().await
+ }
+diff --git a/crates/smelter/src/server.rs b/crates/smelter/src/server.rs
+index ce3ee56..f777108 100644
+--- a/crates/smelter/src/server.rs
++++ b/crates/smelter/src/server.rs
+@@ -14,6 +14,7 @@ mod log_timing;
+ mod maintenance;
+ pub(crate) mod operations;
+ pub(crate) mod projects;
++pub(crate) mod psina;
+ mod session;
+ mod store;
+ 
+@@ -160,6 +161,10 @@ pub async fn serve(dir: &Path, addr: SocketAddr) -> Result<()> {
+     );
+     let access = Access::load(dir, token.trim(), reader.trim())?;
+     let store = Store::open(dir).await?;
++    // A linked installation can run legacy HTTP only on isolated loopback.
++    if psina::linked(&store).await? {
++        ensure!(addr.ip().is_loopback(), "linked standalone requires loopback");
++    }
+     let app = Arc::new(App {
+         model: ai::Model::load(dir, store.pool.clone()).await,
+         access,
+diff --git a/crates/smelter/src/server/channels.rs b/crates/smelter/src/server/channels.rs
+index a249050..c88e0f2 100644
+--- a/crates/smelter/src/server/channels.rs
++++ b/crates/smelter/src/server/channels.rs
+@@ -296,13 +296,36 @@ impl Change {
+ async fn change(
+     State(app): State<Shared>,
+     Extension(role): Extension<Role>,
+-    Json(mut cmd): Json<Change>,
++    Json(cmd): Json<Change>,
+ ) -> Result<Json<Entry>, Error> {
+     let actor = match role {
+         Role::Admin => "admin",
+         Role::Publisher => "publisher",
+         _ => return Err(FORBIDDEN),
+     };
++    change_as(&app, actor, cmd, None).await
++}
++
++pub(super) async fn managed(
++    app: &Shared,
++    actor: &str,
++    data: Value,
++    deadline: i64,
++) -> Result<Value, Error> {
++    let cmd: Change = serde_json::from_value(data).map_err(|_| INVALID)?;
++    if cmd.action != "assign" {
++        return Err(INVALID);
++    }
++    let entry = change_as(app, actor, cmd, Some(deadline)).await?.0;
++    Ok(json!({"event":entry.id,"run":entry.run_id,"attempt":entry.attempt_id}))
++}
++
++async fn change_as(
++    app: &Shared,
++    actor: &str,
++    mut cmd: Change,
++    deadline: Option<i64>,
++) -> Result<Json<Entry>, Error> {
+     if !cmd.confirm || !app.access.registered(&cmd.project) {
+         return Err(FORBIDDEN);
+     }
+@@ -377,6 +400,9 @@ async fn change(
+         return Err(INVALID);
+     }
+     let record = Entry::lookup(&mut tx, &id).await?;
++    if let Some(until) = deadline {
++        super::psina::fresh(until)?;
++    }
+     tx.commit().await?;
+     Ok(Json(record))
+ }
+diff --git a/crates/smelter/src/server/channels/tests.rs b/crates/smelter/src/server/channels/tests.rs
+index e2720d1..4d5070c 100644
+--- a/crates/smelter/src/server/channels/tests.rs
++++ b/crates/smelter/src/server/channels/tests.rs
+@@ -27,6 +27,10 @@ pub(in crate::server) async fn server(dir: &Path) -> Shared {
+ 
+ // Use the real M4 validator, including its report seal and attempt identity.
+ async fn staged(store: &Store, bytes: &str) -> anyhow::Result<Run> {
++    staged_project(store, bytes, "tide").await
++}
++
++async fn staged_project(store: &Store, bytes: &str, project: &str) -> anyhow::Result<Run> {
+     let agent = store
+         .register(&store.issue().await?.token)
+         .await?
+@@ -58,7 +62,7 @@ async fn staged(store: &Store, bytes: &str) -> anyhow::Result<Run> {
+         ..Default::default()
+     };
+     let mut tx = store.pool.begin().await?;
+-    Store::submit_project(&mut tx, plan, Some("tide")).await?;
++    Store::submit_project(&mut tx, plan, Some(project)).await?;
+     tx.commit().await?;
+     let run = store.assign(&agent).await?.unwrap();
+     for (name, data) in files {
+@@ -106,6 +110,53 @@ fn assign(source: &Entry, expected: Option<&Entry>) -> Change {
+     }
+ }
+ 
++// Generate an actual schema-9 installation before the bridge ever opens it.
++#[tokio::test]
++#[ignore = "requires an empty, disposable SMELTER_SEED directory"]
++async fn psina_seed() -> anyhow::Result<()> {
++    let path = std::env::var_os("SMELTER_SEED").unwrap();
++    let dir = Path::new(&path);
++    assert!(dir.read_dir()?.next().is_none());
++    crate::server::init(dir, "localhost")?;
++    let app = server(dir).await;
++    for file in ["game.yml", "other.yml"] {
++        std::fs::write(
++            dir.join(file),
++            "version: 1\njobs:\n  build:\n    command: [node, --version]\n    timeout_secs: 30\n",
++        )?;
++    }
++    let store = &app.store;
++    for (name, project, channel) in [
++        ("tide-one", "tide", "qa"),
++        ("tide-two", "tide", "release-candidate"),
++        ("classified", "other", "qa"),
++        ("orphan", "unregistered", "qa"),
++    ] {
++        let run = staged_project(store, name, project).await?;
++        std::fs::write(
++            store.log_path(&run.run_id),
++            format!("{name}\n").repeat(2048),
++        )?;
++        store
++            .finish(run.attempt_id.as_deref().unwrap(), Some(0), None)
++            .await?;
++        if project != "unregistered" {
++            let source = lookup(store, &run.run_id).await.unwrap();
++            let mut cmd = assign(&source, None);
++            cmd.project = project.into();
++            cmd.channel = channel.into();
++            publish(&app, cmd).await.unwrap();
++        }
++    }
++    assert_eq!(
++        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
++            .fetch_one(&store.pool)
++            .await?,
++        9
++    );
++    Ok(())
++}
++
+ async fn publish(app: &Shared, cmd: Change) -> Result<Entry, Error> {
+     Ok(
+         change(State(app.clone()), Extension(Role::Publisher), Json(cmd))
+diff --git a/crates/smelter/src/server/projects.rs b/crates/smelter/src/server/projects.rs
+index 1b19cb4..58f9758 100644
+--- a/crates/smelter/src/server/projects.rs
++++ b/crates/smelter/src/server/projects.rs
+@@ -274,6 +274,58 @@ pub(super) async fn schedule(
+     role: Role,
+     plan: Plan,
+     access: Permission,
++) -> Result<Json<Pipeline>, Error> {
++    enqueue(app, role, plan, access, None).await
++}
++
++pub(super) async fn managed(
++    app: &App,
++    name: &str,
++    prior: Option<&str>,
++    ticket: &super::psina::Ticket,
++) -> Result<Json<Pipeline>, Error> {
++    let project = app.access.projects.get(name).ok_or(FORBIDDEN)?;
++    if project.publish {
++        return Err(FORBIDDEN);
++    }
++    let role = Role::Operator;
++    let (plan, access) = if let Some(id) = prior {
++        let access = permission(app, role, id).await?;
++        let saved = app.store.pipeline(id).await?.ok_or(MISSING)?;
++        if access.project.as_deref() != Some(name) || !saved.status.is_terminal() {
++            return Err(FORBIDDEN);
++        }
++        (saved.plan, access)
++    } else {
++        let data = app.store.logs.parent().ok_or(INVALID)?.to_owned();
++        let file = project.file.clone();
++        let key = name.to_owned();
++        let plan =
++            tokio::task::spawn_blocking(move || validation::plan(&data, &file, false, true, &key))
++                .await
++                .map_err(anyhow::Error::from)?
++                .map_err(|issue| issue.http())?;
++        (
++            plan,
++            Permission {
++                project: Some(name.into()),
++                publishing: false,
++                root: None,
++            },
++        )
++    };
++    if plan.engine.is_some() || plan.jobs.values().any(|job| job.publish) {
++        return Err(FORBIDDEN);
++    }
++    enqueue(app, role, plan, access, Some(ticket)).await
++}
++
++async fn enqueue(
++    app: &App,
++    role: Role,
++    plan: Plan,
++    access: Permission,
++    ticket: Option<&super::psina::Ticket>,
+ ) -> Result<Json<Pipeline>, Error> {
+     crate::config::validate(&plan).map_err(|_| INVALID)?;
+     let (missing, _registry_guard) = actions::pins(app, &plan, true).await?;
+@@ -302,6 +354,9 @@ pub(super) async fn schedule(
+         .execute(&mut *tx)
+         .await
+         .map_err(anyhow::Error::from)?;
++    if let Some(ticket) = ticket {
++        ticket.record(&mut tx, &pipeline.pipeline_id).await?;
++    }
+     tx.commit().await.map_err(anyhow::Error::from)?;
+     app.changes.send_replace(());
+     Ok(Json(pipeline))
+diff --git a/crates/smelter/src/server/psina.rs b/crates/smelter/src/server/psina.rs
+new file mode 100644
+index 0000000..073039d
+--- /dev/null
++++ b/crates/smelter/src/server/psina.rs
+@@ -0,0 +1,434 @@
++//! Private inherited pipes. The host checks OIDC, mTLS and local assignments.
++//! No route on the HTTP listener accepts caller-supplied identity headers.
++use super::{Access, App, Role, Shared, Store, artifacts, channels, digest, projects};
++use anyhow::{Context, Result, ensure};
++use serde_json::{Value, json};
++use sqlx::{Row, SqliteConnection};
++use std::{
++    fs,
++    io::{self, BufRead, Write},
++    path::Path,
++    time::{SystemTime, UNIX_EPOCH},
++};
++use tokio::io::{AsyncReadExt, AsyncSeekExt};
++use uuid::Uuid;
++
++pub(super) fn fresh(until: i64) -> Result<()> {
++    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
++    ensure!(until > now && until <= now + 5000, "expired");
++    Ok(())
++}
++
++pub(super) async fn linked(store: &Store) -> Result<bool> {
++    Ok(sqlx::query_scalar(
++        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='psina_state')",
++    )
++    .fetch_one(&store.pool)
++    .await?)
++}
++
++pub(super) struct Ticket {
++    id: String,
++    fingerprint: String,
++    actor: String,
++    deadline: i64,
++}
++
++impl Ticket {
++    pub(super) async fn record(&self, db: &mut SqliteConnection, pipeline: &str) -> Result<()> {
++        sqlx::query("INSERT INTO psina_jobs VALUES(?,?,?,?)")
++            .bind(&self.id)
++            .bind(&self.fingerprint)
++            .bind(&self.actor)
++            .bind(pipeline)
++            .execute(db)
++            .await?;
++        fresh(self.deadline)
++    }
++}
++
++fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
++    v[k].as_str().filter(|s| !s.is_empty()).context("missing")
++}
++fn uuid<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
++    let s = field(v, k)?;
++    ensure!(Uuid::parse_str(s)?.to_string() == s, "invalid id");
++    Ok(s)
++}
++
++fn credentials(dir: &Path) -> Result<(String, String, Access)> {
++    let admin = fs::read_to_string(dir.join("admin.token"))?;
++    let reader = fs::read_to_string(dir.join("reader.token"))?;
++    let (a, r) = (admin.trim(), reader.trim());
++    ensure!(a.len() >= 32 && r.len() >= 32 && a != r, "credentials");
++    Ok((digest(a), digest(r), Access::load(dir, a, r)?))
++}
++
++async fn mode(app: &mut Shared, dir: &Path, q: &Value) -> Result<Value> {
++    let new = field(q, "mode")?;
++    let site = field(q, "installation")?;
++    ensure!(matches!(new, "standalone" | "pilot" | "managed"), "mode");
++    let pilot = q["pilot"].as_array().context("pilot")?;
++    ensure!((new == "pilot") != pilot.is_empty(), "pilot");
++    let mut tx = app.store.pool.begin().await?;
++    let (old, installation): (String, Option<String>) =
++        sqlx::query_as("SELECT mode,installation FROM psina_state WHERE id=1")
++            .fetch_one(&mut *tx)
++            .await?;
++    ensure!(
++        installation.as_deref().is_none_or(|x| x == site),
++        "installation"
++    );
++    for id in pilot {
++        let _: String = sqlx::query_scalar(
++            "SELECT subject FROM psina_links WHERE local_id=? AND installation=?",
++        )
++        .bind(id.as_str().context("id")?)
++        .bind(site)
++        .fetch_one(&mut *tx)
++        .await?;
++    }
++    // Rotate while the database is still fenced. A crash during rotation
++    // leaves schema 10 and a subsequent recovery can repeat the rotation.
++    let rotated = if new == "standalone" && old != new {
++        for name in super::ROLE_TOKENS {
++            let path = dir.join(name);
++            ensure!(path.symlink_metadata()?.is_file(), "credential");
++            let mut file = fs::OpenOptions::new()
++                .write(true)
++                .truncate(true)
++                .open(path)?;
++            file.write_all(super::secret().as_bytes())?;
++            file.sync_all()?;
++        }
++        Some(credentials(dir)?)
++    } else {
++        None
++    };
++    sqlx::query("UPDATE psina_state SET installation=?,mode=?,pilot=? WHERE id=1")
++        .bind(site)
++        .bind(new)
++        .bind(q["pilot"].to_string())
++        .execute(&mut *tx)
++        .await?;
++    sqlx::query(if new == "standalone" {
++        "PRAGMA user_version=9"
++    } else {
++        "PRAGMA user_version=10"
++    })
++    .execute(&mut *tx)
++    .await?;
++    tx.commit().await?;
++    if let Some((admin, reader, access)) = rotated {
++        let state = std::sync::Arc::get_mut(app).context("busy")?;
++        state.admin = admin;
++        state.reader = reader;
++        state.access = access;
++    }
++    Ok(json!({"ok":true}))
++}
++
++async fn chunk(mut file: tokio::fs::File, q: &Value, until: i64) -> Result<Value> {
++    let offset = q["offset"].as_u64().context("offset")?;
++    let size = file.metadata().await?.len();
++    ensure!(offset <= size, "offset");
++    file.seek(io::SeekFrom::Start(offset)).await?;
++    let mut buf = vec![0u8; (size - offset).min(8192) as usize];
++    file.read_exact(&mut buf).await?;
++    fresh(until)?;
++    Ok(json!({"hex":hex::encode(buf),"size":size}))
++}
++
++async fn handle(app: &mut Shared, dir: &Path, q: &Value) -> Result<Value> {
++    let op = field(q, "op")?;
++    if op == "mode" {
++        return mode(app, dir, q).await;
++    }
++    let pool = &app.store.pool;
++    let (mode, site, pilot): (String, Option<String>, String) =
++        sqlx::query_as("SELECT mode,installation,pilot FROM psina_state WHERE id=1")
++            .fetch_one(pool)
++            .await?;
++    if op == "shared" {
++        ensure!(mode == "standalone", "managed");
++        let mut headers = axum::http::HeaderMap::new();
++        headers.insert(
++            axum::http::header::AUTHORIZATION,
++            format!("Bearer {}", field(q, "token")?).parse()?,
++        );
++        let role = super::role(app, &headers).map_err(|_| anyhow::anyhow!("unknown"))?;
++        return Ok(json!({"role":role}));
++    }
++    if op == "register-worker" {
++        let one = app.store.issue().await?;
++        let worker = app
++            .store
++            .register(&one.token)
++            .await?
++            .context("registration")?;
++        ensure!(
++            app.store.agent(&worker.token).await?.as_ref() == Some(&worker.agent_id),
++            "worker"
++        );
++        return Ok(json!({"agent_id":worker.agent_id,"token":worker.token}));
++    }
++    let inst = field(q, "installation")?;
++    ensure!(site.as_deref().is_none_or(|x| x == inst), "site");
++    if op == "link" {
++        let id = field(q, "local_id")?;
++        let subject = field(q, "subject")?;
++        let project = field(q, "project")?;
++        ensure!(app.access.registered(project), "unknown project");
++        let mut tx = pool.begin().await?;
++        sqlx::query("UPDATE psina_state SET installation=? WHERE id=1")
++            .bind(inst)
++            .execute(&mut *tx)
++            .await?;
++        sqlx::query("INSERT OR IGNORE INTO psina_links VALUES (?,?,?,?)")
++            .bind(inst)
++            .bind(id)
++            .bind(subject)
++            .bind(project)
++            .execute(&mut *tx)
++            .await?;
++        let _: String = sqlx::query_scalar(
++            "SELECT subject FROM psina_links WHERE installation=? AND local_id=? AND subject=? AND project=?",
++        )
++        .bind(inst)
++        .bind(id)
++        .bind(subject)
++        .bind(project)
++        .fetch_one(&mut *tx)
++        .await?;
++        tx.commit().await?;
++        return Ok(json!({"ok":true}));
++    }
++    let deadline = q["deadline"].as_i64().context("deadline")?;
++    fresh(deadline)?;
++    let project = field(q, "project")?;
++    ensure!(
++        site.as_deref() == Some(inst) && app.access.registered(project) && mode != "standalone",
++        "project"
++    );
++    let actor = field(q, "actor")?;
++    let kind = field(q, "kind")?;
++    match kind {
++        "human" => {
++            let id = field(q, "local_id")?;
++            let _: String = sqlx::query_scalar(
++                "SELECT subject FROM psina_links WHERE installation=? AND local_id=? AND subject=? AND project=?",
++            )
++            .bind(inst)
++            .bind(id)
++            .bind(actor)
++            .bind(project)
++            .fetch_one(pool)
++            .await?;
++            ensure!(
++                mode == "managed"
++                    || serde_json::from_str::<Vec<String>>(&pilot)?
++                        .iter()
++                        .any(|s| s == id),
++                "pilot"
++            );
++        }
++        "service" => ensure!(
++            mode == "managed" && matches!(op, "runs" | "start"),
++            "service"
++        ),
++        "builder" => ensure!(mode == "managed" && op == "package", "builder"),
++        "agent" => ensure!(mode == "managed" && op == "runs", "agent"),
++        _ => anyhow::bail!("kind"),
++    }
++    let actor = format!("psina:{kind}:{actor}");
++    match op {
++        "runs" => {
++            let limit = q["limit"].as_i64().context("limit")?;
++            let offset = q["offset"].as_i64().context("offset")?;
++            ensure!((1..=100).contains(&limit) && offset >= 0, "page");
++            let total: i64 = sqlx::query_scalar(
++                "SELECT count(*) FROM runs JOIN pipelines USING(pipeline_id) WHERE project=?",
++            )
++            .bind(project)
++            .fetch_one(pool)
++            .await?;
++            let items=sqlx::query("SELECT run_id,attempt_id,pipeline_id,status FROM runs r JOIN pipelines USING(pipeline_id)
++                WHERE project=? ORDER BY r.rowid DESC LIMIT ? OFFSET ?")
++                .bind(project).bind(limit).bind(offset).fetch_all(pool).await?
++                .into_iter().map(|r|json!({"run":r.get::<String,_>(0),"attempt":r.get::<Option<String>,_>(1),
++                    "pipeline":r.get::<String,_>(2),"status":r.get::<String,_>(3)})).collect::<Vec<_>>();
++            Ok(json!({"total":total,"items":items}))
++        }
++        "report" | "diagnostics" | "log" => {
++            let run = uuid(q, "run")?;
++            let attempt = uuid(q, "attempt")?;
++            let r=sqlx::query("SELECT d.started_at,d.finished_at,r.exit_code,json_extract(g.report,'$.verdict') AS verdict,
++                     json_extract(g.report,'$.result.status') AS result FROM runs r JOIN pipelines p USING(pipeline_id)
++                     JOIN diagnostic_attempts d USING(run_id) LEFT JOIN game_reports g ON g.run_id=r.run_id AND g.attempt_id=r.attempt_id
++                     WHERE p.project=? AND r.run_id=? AND r.attempt_id=?")
++                .bind(project).bind(run).bind(attempt).fetch_one(pool).await?;
++            if op == "log" {
++                return chunk(
++                    tokio::fs::File::open(app.store.log_path(run)).await?,
++                    q,
++                    deadline,
++                )
++                .await;
++            }
++            if op == "report" {
++                return Ok(
++                    json!({"verdict":r.try_get::<String,_>("verdict")?,"result":r.try_get::<String,_>("result")?}),
++                );
++            }
++            Ok(
++                json!({"started_at":r.try_get::<Option<i64>,_>(0)?,"finished_at":r.try_get::<Option<i64>,_>(1)?,
++                "exit_code":r.try_get::<Option<i64>,_>(2)?}),
++            )
++        }
++        "package" | "head" => {
++            let channel = field(q, "channel")?;
++            let row=sqlx::query("SELECT e.id,e.run_id,e.attempt_id,e.sha256,e.size FROM channel_heads h JOIN channel_events e ON h.id=e.id
++                    JOIN deliverable d ON d.project=e.project AND d.run_id=e.run_id AND d.attempt_id=e.attempt_id
++                     AND d.package=e.package AND d.sha256=e.sha256 AND d.size=e.size
++                    WHERE h.project=? AND h.channel=? AND e.project=h.project AND e.channel=h.channel")
++                .bind(project).bind(channel).fetch_one(pool).await?;
++            let event: String = row.try_get(0)?;
++            let run: String = row.try_get(1)?;
++            let attempt: String = row.try_get(2)?;
++            let sha: String = row.try_get(3)?;
++            let size: i64 = row.try_get(4)?;
++            if op == "head" {
++                return Ok(
++                    json!({"event":event,"run":run,"attempt":attempt,"sha256":sha,"size":size}),
++                );
++            }
++            ensure!(
++                event == uuid(q, "event")?
++                    && run == uuid(q, "run")?
++                    && attempt == uuid(q, "attempt")?
++                    && sha == field(q, "sha256")?,
++                "stale"
++            );
++            ensure!(
++                sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
++                "hash"
++            );
++            let file =
++                artifacts::verified(&artifacts::directory(&app.store).join(&sha), &sha, size)
++                    .await?;
++            chunk(file, q, deadline).await
++        }
++        "publish" => {
++            let run = uuid(q, "run")?;
++            let attempt = uuid(q, "attempt")?;
++            let _: String = sqlx::query_scalar(
++                "SELECT run_id FROM deliverable WHERE project=? AND run_id=? AND attempt_id=?",
++            )
++            .bind(project)
++            .bind(run)
++            .bind(attempt)
++            .fetch_one(pool)
++            .await?;
++            let input = json!({"project":project,"channel":field(q,"channel")?,"action":"assign",
++                "run_id":run,"sha256":field(q,"sha256")?,"expected_id":q["expected_id"],
++                "request_id":uuid(q,"request_id")?,"confirm":q["confirm"]});
++            channels::managed(app, &actor, input, deadline)
++                .await
++                .map_err(|_| anyhow::anyhow!("publish"))
++        }
++        "start" | "retry" => {
++            let prior = if op == "retry" {
++                Some(uuid(q, "pipeline")?)
++            } else {
++                None
++            };
++            let ticket = Ticket {
++                id: uuid(q, "request_id")?.into(),
++                fingerprint: digest(
++                    &json!([inst, actor, project, op, prior, q["decision_id"]]).to_string(),
++                ),
++                actor,
++                deadline,
++            };
++            let pipeline = if let Some((id, fp)) = sqlx::query_as::<_, (String, String)>(
++                "SELECT pipeline_id,fingerprint FROM psina_jobs WHERE request_id=?",
++            )
++            .bind(&ticket.id)
++            .fetch_optional(pool)
++            .await?
++            {
++                ensure!(ticket.fingerprint == fp, "conflict");
++                id
++            } else {
++                projects::managed(app, project, prior, &ticket)
++                    .await
++                    .map_err(|_| anyhow::anyhow!("schedule"))?
++                    .0
++                    .pipeline_id
++            };
++            let run: String = sqlx::query_scalar(
++                "SELECT run_id FROM runs WHERE pipeline_id=? AND current=1 ORDER BY name LIMIT 1",
++            )
++            .bind(&pipeline)
++            .fetch_one(pool)
++            .await?;
++            Ok(json!({"pipeline":pipeline,"run":run}))
++        }
++        "cancel" => {
++            let run = uuid(q, "run")?;
++            let pipeline: String = sqlx::query_scalar(
++                "SELECT pipeline_id FROM runs JOIN pipelines USING(pipeline_id)
++                WHERE run_id=? AND project=? AND current=1 AND attempt_id IS ?",
++            )
++            .bind(run)
++            .bind(project)
++            .bind(q["attempt"].as_str())
++            .fetch_one(pool)
++            .await?;
++            projects::permission(app, Role::Operator, &pipeline)
++                .await
++                .map_err(|_| anyhow::anyhow!("cancel"))?;
++            fresh(deadline)?;
++            let result = app.store.cancel(run).await?.context("run")?;
++            Ok(json!({"run":result.run_id,"status":result.status}))
++        }
++        _ => anyhow::bail!("operation"),
++    }
++}
++
++pub(crate) async fn serve(dir: &Path) -> Result<()> {
++    let _guard = super::lock_data(dir)?;
++    super::operations::rotation_complete(dir)?;
++    let (admin, reader, access) = credentials(dir)?;
++    let store = Store::open_inner(dir, true).await?;
++    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS psina_state(id INTEGER PRIMARY KEY CHECK(id=1),installation TEXT,
++        mode TEXT NOT NULL CHECK(mode IN ('standalone','pilot','managed')),pilot TEXT NOT NULL);
++        INSERT OR IGNORE INTO psina_state VALUES(1,NULL,'standalone','[]');
++        CREATE TABLE IF NOT EXISTS psina_links(installation TEXT NOT NULL, local_id TEXT PRIMARY KEY,subject TEXT UNIQUE NOT NULL,project TEXT NOT NULL);
++        CREATE TABLE IF NOT EXISTS psina_jobs(request_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,actor TEXT NOT NULL,
++            pipeline_id TEXT NOT NULL UNIQUE REFERENCES pipelines(pipeline_id));").execute(&store.pool).await?;
++    let mut app: Shared = App {
++        store,
++        admin,
++        reader,
++        access,
++        model: Default::default(),
++        online: Default::default(),
++        changes: tokio::sync::watch::channel(()).0,
++    }
++    .into();
++    for line in io::stdin().lock().lines() {
++        let line = line?;
++        ensure!(line.len() <= 32768, "size");
++        let q: Value = serde_json::from_str(&line)?;
++        let result = handle(&mut app, dir, &q).await;
++        let reply = match result {
++            Ok(data) => json!({"ok":true,"data":data}),
++            Err(_) => json!({"ok":false}),
++        };
++        println!("{reply}");
++        io::stdout().flush()?;
++    }
++    app.store.pool.close().await;
++    Ok(())
++}
+diff --git a/crates/smelter/src/server/store.rs b/crates/smelter/src/server/store.rs
+index 434371c..3ab1b85 100644
+--- a/crates/smelter/src/server/store.rs
++++ b/crates/smelter/src/server/store.rs
+@@ -84,6 +84,10 @@ fn run(row: SqliteRow) -> Result<Run> {
+ 
+ impl Store {
+     pub(super) async fn open(dir: &Path) -> Result<Self> {
++        Self::open_inner(dir, false).await
++    }
++
++    pub(super) async fn open_inner(dir: &Path, bridge: bool) -> Result<Self> {
+         let options = SqliteConnectOptions::new()
+             .filename(dir.join("smelter.db"))
+             .create_if_missing(true)
+@@ -98,7 +102,19 @@ impl Store {
+         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+             .fetch_one(&mut *tx)
+             .await?;
+-        ensure!(version <= 9, "unsupported server schema {version}");
++        ensure!(
++            version <= 9 || (version == 10 && bridge),
++            "unsupported server schema {version}"
++        );
++        if version == 10 {
++            let mode: String = sqlx::query_scalar("SELECT mode FROM psina_state WHERE id=1")
++                .fetch_one(&mut *tx)
++                .await?;
++            ensure!(
++                matches!(mode.as_str(), "pilot" | "managed"),
++                "invalid PSina state"
++            );
++        }
+         if version == 0 {
+             sqlx::raw_sql(include_str!("001_initial.sql"))
+                 .execute(&mut *tx)

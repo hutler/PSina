@@ -6,7 +6,7 @@ import {withProduct} from './product-lab.mjs';
 import {database,directory,embed,projection,seed,snapshot} from './potask-store.mjs';
 import {assertPreserved} from '../tests/migration-fixtures/baseline.mjs';
 
-await withProduct(async ({artists,db,connect})=>{
+await withProduct(async ({artists,db,connect,lab})=>{
   const root=directory(db.root);
   const f=await seed(root);
   const {project,owner,token,username,password,first,second,invited,task,other,move,agent,agentToken}=f;
@@ -78,6 +78,9 @@ await withProduct(async ({artists,db,connect})=>{
     await site.grant(team);
     await assert.rejects(idle.run('task.list'));
     assert.equal((await artist.run('task.get',{task_id:task.id})).id,task.id);
+    if(process.env.PSINA_MAINTENANCE==='1'){
+      await (await import('./maintenance.mjs')).exerciseMaintenance({lab,site});
+    }
     await site.setMode('standalone');
     await assert.rejects(artist.run('task.list'));
     await assert.rejects(who(token));

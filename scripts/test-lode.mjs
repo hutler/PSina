@@ -63,6 +63,10 @@ await withProduct(async lab=>{
     assert.equal((await b.who(b.session.token)).status,401,'idle token after regrant');
     if(process.env.RUN_DESK==='1') await (await import('./lode-desk.mjs')).testDesk(servers,db);
     if(process.env.RUN_UE==='1') await (await import('./lode-unreal.mjs')).testUnreal(servers,db);
+    if(process.env.PSINA_MAINTENANCE==='1' && !process.env.RUN_DESK){
+      await b.site.sync();
+      await (await import('./maintenance.mjs')).exerciseMaintenance({lab:lab.lab,site:a.site});
+    }
     for(const {adapter,site,session,original,who,login,local_id,compare} of servers) {
       await site.revoke(site.loginTarget);
       assert.equal((await who(session.token)).status,401);
