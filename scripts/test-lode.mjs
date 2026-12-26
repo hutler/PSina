@@ -4,10 +4,10 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {gateway} from '../adapters/lode/login.mjs';
 import assert from 'node:assert/strict';
-import {withLode} from './lode-lab.mjs';
+import {withProduct} from './product-lab.mjs';
 import {lodeServer,spare} from './lode-server.mjs';
 
-await withLode(async lab=>{
+await withProduct(async lab=>{
   const {db,connect,artists}=lab;
   const servers=[];
   try {

@@ -1,5 +1,5 @@
-// M10 test harness. Only the PSina side of the integration lives here.
-// Lode owns its legacy login, principal ID, depot mapping, ACL and actual writes.
+// Shared PSina side of the M10 and M11 integration tests.
+// The product owns its local authentication, principal IDs, ACL and writes.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -55,7 +55,7 @@ async function delegate(site,artist,target,params,{max_uses=1,seconds=900}) {
   };
 }
 
-export function withLode(test) {
+export function withProduct(test) {
   return withAccounts(async lab => {
     const {db,base:issuer,ca} = lab;
     const owner = await enroll(lab,null,'owner');
@@ -73,31 +73,37 @@ export function withLode(test) {
       name='a',installation='lode-sq',local_id='10',local_project='1',targets=defaults,
       redirectUri='https://127.0.0.1:8443/callback',
       logoutUri=new URL('/backchannel',redirectUri).href,prove,adapter,
+      kind='lode',additional=[],inventory={},
     }={}) {
       const artist=artists[name],subject=artist.id;
-      const matrix=()=>access(owner,'matrix',{project,subject});
-      assert.equal(typeof local_id,'string','Preserve the exact text of the Lode principal ID');
+      const matrix=(id=subject)=>access(owner,'matrix',{project,subject:id});
+      assert.equal(typeof local_id,'string','Preserve exact local IDs');
       const {fingerprint} = peer(lab,name);
       targets = targets.map(({object_type,object_id,operation}) => ({object_type,object_id,operation}));
       const send = createTransport({origin:lab.adapterBase,installation,ca,
         cert:tls(name+'-cert'),key:tls(name+'-key')});
       const admin = (action,body={},actor=owner) => post(actor,'adapter',{action,installation,...body});
-      await admin('register',{product:'lode',fingerprint,owner:product.id,
+      await admin('register',{product:kind,fingerprint,owner:product.id,
         adapter_version:'1.0',contract_version:1,capability_version:1});
       await admin('map',{project,local_project,
         targets:targets.map(t => ({...t,local_role:t.operation}))});
 
-      const {id,challenge} = await admin('begin-link',{},artist);
-      // The product must perform a fresh local login after the challenge.
-      const actual = await prove();
-      assert.ok(actual===local_id,'Lode authentication returned another principal');
-      assert.equal((await send({action:'prove',id,challenge,local_id:actual,method:'interactive'})).ok,true);
-      const report = await admin('report',{id},artist);
-      assert.equal(report.status,'proven');
-      assert.equal(report.local_id,local_id);
-      await admin('consent',{id,local_id,accept:true},artist);
-      const linked = await activate({adapter,send,id,local_id,subject,receipt_id:randomUUID()});
-      assert.ok(linked.ok && linked.local_id===local_id && linked.link_id);
+      const links=new Map();
+      for (const person of [{name,local_id,prove},...additional]) {
+        const {local_id}=person, who=artists[person.name];
+        const {id,challenge} = await admin('begin-link',{},who);
+        const actual = await person.prove();
+        assert.ok(actual===local_id,'Authentication returned another principal');
+        assert.equal((await send({action:'prove',id,challenge,local_id:actual,method:'interactive'})).ok,true);
+        const report = await admin('report',{id},who);
+        assert.equal(report.status,'proven');
+        assert.equal(report.local_id,local_id);
+        await admin('consent',{id,local_id,accept:true},who);
+        const link=await activate({adapter,send,id,local_id,subject:who.id,receipt_id:randomUUID()});
+        assert.ok(link.ok && link.local_id===local_id && link.link_id);
+        links.set(who.id,link);
+      }
+      const linked=links.get(subject);
 
       const {client_id:clientId,client_secret:clientSecret} = lab.command('oidc-client','web',redirectUri,logoutUri);
       await admin('bind-client',{client_id:clientId});
@@ -122,10 +128,10 @@ export function withLode(test) {
         return {...result,subject:info.sub};
       }
 
-      const client = policy({adapter,send,file:join(db.root,'lode-'+name+'.sqlite'),installation,
-        users:[local_id],verifyRecovery:async proof => proof==='lab-recovery',
+      const client = policy({adapter,send,file:join(db.root,kind+'-'+name+'.sqlite'),installation,
+        users:[...links.values()].map(l=>l.local_id),...inventory,verifyRecovery:async proof => proof==='lab-recovery',
         accepts:row => row.local_project===local_project && targets.some(t => same(t,row)),
-        authorize:row => row.local_id===local_id && row.principal_id===subject && row.project_id===project});
+        authorize:row => links.get(row.principal_id)?.local_id===row.local_id && row.project_id===project});
       clients.push(client);
       const status = () => admin('status');
       async function sync() {
@@ -148,13 +154,14 @@ export function withLode(test) {
         assert.ok(found,'Unmapped test target');
         return found;
       }
-      async function grant(selected=targets) {
+      async function grant(selected=targets,who=artist) {
         const requests = [];
+        const subject=who.id;
         for (const t of Array.isArray(selected) ? selected : [selected]) {
           const target = known(t);
-          assert.ok(!issued.has(target),'Duplicate test assignment');
+          if(who===artist) assert.ok(!issued.has(target),'Duplicate test assignment');
           const profile = randomUUID();
-          const rules = [{...target,product:'lode',installation_id:installation,days:2}];
+          const rules = [{...target,product:kind,installation_id:installation,days:2}];
           const {version} = await access(owner,'publish',{project,profile,expected:0,rules});
           const expires = new Date(Date.now()+86400000).toISOString();
           const batch = await access(owner,'draft',{project,profile,version,subject,teams:[],expires});
@@ -163,11 +170,11 @@ export function withLode(test) {
           for (const [actor,action] of [[owner,'submit'],[owner,'lead'],[product,'owner']]) {
             row = await access(actor,action,{id:row.id,expected:row.version});
           }
-          issued.set(target,row.id);
+          if(who===artist) issued.set(target,row.id);
           requests.push(row.id);
         }
         await sync();
-        const applied = (await matrix()).requests.filter(r => requests.includes(r.id));
+        const applied = (await matrix(subject)).requests.filter(r => requests.includes(r.id));
         assert.equal(applied.length,requests.length);
         assert.ok(applied.every(r => r.status==='confirmed'));
         return applied;
@@ -203,7 +210,7 @@ export function withLode(test) {
       }
       const site = {issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,client,
         installation,subject,project,local_id,local_project,targets,link_id:linked.link_id,
-        check,status,sync,setMode,grant,revoke,exclude,
+        check,status,sync,setMode,grant,revoke,exclude,links,
         agent:(target,params={},options={}) => delegate(site,artist,known(target),params,options)};
       sites.push({sync,issued});
       return site;

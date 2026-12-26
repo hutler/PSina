@@ -1,0 +1,2215 @@
+diff --git a/crates/potask-store/examples/psina.rs b/crates/potask-store/examples/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1702eb0b30a3d907bb283358a143e71774ed4732
+--- /dev/null
++++ b/crates/potask-store/examples/psina.rs
+@@ -0,0 +1,30 @@
++//! Test embedding on private inherited pipes. Never bind this to a socket.
++use potask_store::Store;
++use serde_json::{Value, json};
++use std::io::{self, BufRead, Write};
++
++fn main() {
++    let path = std::env::args_os().nth(1).unwrap();
++    let root = std::path::Path::new(&path);
++    let mut store = None;
++    for line in io::stdin().lock().lines() {
++        let q: Value = serde_json::from_str(&line.unwrap()).unwrap();
++        let op = q["op"].as_str().unwrap();
++        if op == "init" {
++            Store::init(root, q["code"].as_str().unwrap()).unwrap();
++        }
++        let db = store.get_or_insert_with(|| Store::open(root).unwrap());
++        let input = q["input"].clone();
++        let result = match op {
++            "init" | "version" => Ok(json!({"schema":potask_store::SCHEMA_VERSION})),
++            _ if q["bridge"] == true => db.psina(op, input),
++            _ => db.call(op, q["token"].as_str().unwrap_or_default(), input),
++        };
++        let reply = match result {
++            Ok(data) => json!({"data":data}),
++            Err(err) => json!({"error":err.code}),
++        };
++        println!("{reply}");
++        io::stdout().flush().unwrap();
++    }
++}
+diff --git a/crates/potask-store/src/account.rs b/crates/potask-store/src/account.rs
+index 7ec737b25026baab465c25a07199ae9c18195377..34921ffde9908bb0af94076caab8a2136c3617fd 100644
+--- a/crates/potask-store/src/account.rs
++++ b/crates/potask-store/src/account.rs
+@@ -55,14 +55,15 @@ pub(super) fn session(db: &Connection, op: &str, token: &str, input: &Value) ->
+                 .to_string();
+             let (id, canonical) = if let Some(id) = pending {
+                 let canonical = db.query_row(
+-                    "UPDATE users SET password_hash=? WHERE id=? AND lookup=? AND password_hash IS NULL RETURNING username",
++                    "UPDATE users SET password_hash=?,active=1 WHERE id=? AND lookup=?
++                     AND active=0 AND owner_id IS NULL AND password_hash IS NULL RETURNING username",
+                     params![hash,id,lookup], |r|r.get::<_,String>(0)
+                 ).optional()?.ok_or_else(Error::auth)?;
+                 (id, canonical)
+             } else {
+                 let id = uid();
+                 db.execute(
+-                    "INSERT INTO users(id,username,lookup,password_hash,admin) VALUES(?,?,?,?,1)",
++                    "INSERT INTO users(id,username,lookup,password_hash,admin,active) VALUES(?,?,?,?,1,1)",
+                     params![id, username, lookup, hash],
+                 )?;
+                 (id, username.to_owned())
+@@ -72,7 +73,8 @@ pub(super) fn session(db: &Connection, op: &str, token: &str, input: &Value) ->
+         }
+         "auth.login" => {
+             let (id,canonical,hash)=db.query_row(
+-                "SELECT id,username,password_hash FROM users WHERE lookup=? AND password_hash IS NOT NULL",
++                "SELECT u.id,u.username,u.password_hash FROM users u JOIN psina_policy p ON p.id=u.id
++                 WHERE u.lookup=? AND p.active=1 AND p.managed=0 AND p.local_login=1",
+                 [lookup],
+                 |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))
+             ).optional()?.ok_or_else(Error::auth)?;
+@@ -84,12 +86,24 @@ pub(super) fn session(db: &Connection, op: &str, token: &str, input: &Value) ->
+         }
+         _ => return Err(Error::missing()),
+     };
++    // Activation in a managed installation must also go through PSina.
++    // A denied activation rolls the invitation and password change back.
++    if !db
++        .prepare("SELECT 1 FROM psina_policy WHERE id=? AND active=1 AND managed=0")?
++        .exists([&user])?
++    {
++        return Err(Error::auth());
++    }
+     let bearer = secret();
+     db.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
+     db.execute(
+         "INSERT INTO sessions(digest,user_id,expires) VALUES(?,?,?)",
+         params![digest(&bearer), user, now() + 43200],
+     )?;
++    db.execute(
++        "INSERT INTO psina_logins(digest,issued) VALUES(?,?)",
++        params![digest(&bearer), now()],
++    )?;
+     db.execute(
+         "INSERT INTO audit(actor,action,request_id,created_at,details) VALUES(?,?,?,?,'{}')",
+         params![
+@@ -146,7 +160,10 @@ pub(super) fn authenticate(db: &Connection, token: &str, project: &str) -> Resul
+     let mut a = db
+         .query_row(
+             "SELECT u.id,u.username,u.owner_id,u.admin,s.project,coalesce(s.scopes,'[]')
+-         FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.digest=? AND s.expires>?",
++         FROM sessions s JOIN users u ON s.user_id=u.id
++         JOIN psina_policy p ON p.id=coalesce(u.owner_id,u.id)
++         WHERE s.digest=? AND s.expires>? AND u.active=1 AND p.active=1 AND p.managed=0
++         AND p.local_login=1",
+             params![digest(token), now()],
+             |r| {
+                 Ok(Actor {
+@@ -194,10 +211,13 @@ fn member_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+ }
+
+ fn last_owner(ctx: &Request, id: &str) -> Result<()> {
+-    // An unredeemed invitation does not keep a project administrable.
++    // Protect both the current login path and the standalone recovery path.
+     let last: bool = ctx.db.query_row(
+-        "SELECT count(*)=1 AND max(m.user_id)=? FROM members m JOIN users u ON u.id=m.user_id
+-         WHERE m.project=? AND m.role='owner' AND u.password_hash IS NOT NULL",
++        "SELECT EXISTS(SELECT 1 FROM psina_owners o WHERE o.user_id=? AND o.project=? AND (
++           (o.available AND NOT EXISTS(SELECT 1 FROM psina_owners n WHERE n.project=o.project
++             AND n.user_id<>o.user_id AND n.available)) OR
++           (o.local_login AND NOT EXISTS(SELECT 1 FROM psina_owners n WHERE n.project=o.project
++             AND n.user_id<>o.user_id AND n.local_login))))",
+         params![id, ctx.project],
+         |r| r.get(0),
+     )?;
+@@ -327,7 +347,7 @@ pub(super) fn execute(ctx: &Request) -> Result<Value> {
+                 "DELETE FROM invitations WHERE project=? AND user_id=?",
+                 params![p, id],
+             )?;
+-            db.execute("DELETE FROM users WHERE id=? AND password_hash IS NULL AND owner_id IS NULL AND NOT EXISTS(SELECT 1 FROM members WHERE user_id=?)",params![id,id])?;
++            db.execute("DELETE FROM users WHERE id=? AND active=0 AND owner_id IS NULL AND NOT EXISTS(SELECT 1 FROM members WHERE user_id=?)",params![id,id])?;
+             json!({"ok":true})
+         }
+         "agent.create" => create_agent(ctx)?,
+@@ -380,7 +400,7 @@ fn add_member(ctx: &Request) -> Result<Value> {
+     let lookup = username.to_lowercase();
+     let existing = db
+         .query_row(
+-            "SELECT id,password_hash IS NULL FROM users WHERE lookup=? AND owner_id IS NULL",
++            "SELECT id,active=0 FROM users WHERE lookup=? AND owner_id IS NULL",
+             [&lookup],
+             |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+         )
+diff --git a/crates/potask-store/src/backup.rs b/crates/potask-store/src/backup.rs
+index 5a32a671d253f088285a56fba764a36f4575745a..13ae3bcad742385a4a299dd96bb6e252c6c1335b 100644
+--- a/crates/potask-store/src/backup.rs
++++ b/crates/potask-store/src/backup.rs
+@@ -98,10 +98,14 @@ fn sanitize(root: &Path) -> Result<()> {
+         UPDATE connections SET generation=generation+1,lease_until=0;
+         DELETE FROM sessions;
+         DELETE FROM invitations;
++        DELETE FROM psina_pilot;
++        DELETE FROM psina_links;
++        UPDATE psina_state SET installation=NULL,mode='standalone';
++        UPDATE psina_lease_grants SET revoked=1;
+         DELETE FROM adapter_keys;
+         DELETE FROM extension_plans;
+         DELETE FROM page_secret;
+-        UPDATE users SET password_hash=NULL;
++        UPDATE users SET password_hash=NULL,active=0 WHERE password_hash IS NOT NULL;
+         COMMIT;
+         VACUUM;",
+     )?;
+@@ -279,7 +283,7 @@ pub fn renew_owner(root: &Path, username: &str, activation: &str) -> Result<Valu
+         return Err(Error::forbidden());
+     }
+     let (id,canonical)=tx.query_row(
+-        "SELECT id,username FROM users u WHERE lookup=? AND owner_id IS NULL AND password_hash IS NULL
++        "SELECT id,username FROM users u WHERE lookup=? AND owner_id IS NULL AND password_hash IS NULL AND active=0
+          AND (admin=1 OR EXISTS(SELECT 1 FROM members WHERE user_id=u.id AND role='owner'))",
+         [username.trim().to_lowercase()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))
+         .optional()?.ok_or_else(Error::forbidden)?;
+@@ -294,7 +298,9 @@ pub fn resume(root: &Path) -> Result<Value> {
+     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+     if paused(root)? {
+         if !tx
+-            .prepare("SELECT 1 FROM users WHERE admin=1 AND password_hash IS NOT NULL")?
++            .prepare(
++                "SELECT 1 FROM users WHERE admin=1 AND active=1 AND password_hash IS NOT NULL",
++            )?
+             .exists([])?
+         {
+             return Err(pending());
+diff --git a/crates/potask-store/src/backup/manifest.rs b/crates/potask-store/src/backup/manifest.rs
+index 4d056d6ac249f3af0bfb789f61b4baecd29f8fbc..70d7a28c6ce733c7806d2386c149e4f22fe6b364 100644
+--- a/crates/potask-store/src/backup/manifest.rs
++++ b/crates/potask-store/src/backup/manifest.rs
+@@ -129,6 +129,9 @@ fn names(root: &Path) -> Result<BTreeSet<String>> {
+ fn check_portable(db: &Connection) -> Result<()> {
+     let residual: bool = db.query_row(
+         "SELECT EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM invitations)
++        OR EXISTS(SELECT 1 FROM psina_logins) OR EXISTS(SELECT 1 FROM psina_links)
++        OR EXISTS(SELECT 1 FROM psina_pilot) OR EXISTS(SELECT 1 FROM psina_lease_grants WHERE revoked=0)
++        OR NOT EXISTS(SELECT 1 FROM psina_state WHERE installation IS NULL AND mode='standalone')
+         OR EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL)
+         OR EXISTS(SELECT 1 FROM page_secret) OR EXISTS(SELECT 1 FROM adapter_keys)
+         OR EXISTS(SELECT 1 FROM extension_plans)
+diff --git a/crates/potask-store/src/lib.rs b/crates/potask-store/src/lib.rs
+index 7ec1a684e7feb017078c31e07ddce1ef556fe462..e0a71e4e6ccebf4326f01e8a718720fd807ec773 100644
+--- a/crates/potask-store/src/lib.rs
++++ b/crates/potask-store/src/lib.rs
+@@ -11,6 +11,10 @@ mod files;
+ mod imports;
+ mod permalinks;
+ mod planning;
++mod psina;
++mod psina_identity;
++mod psina_lease;
++mod psina_scope;
+ mod quality;
+ mod release;
+ mod reports;
+@@ -29,7 +33,7 @@ use std::{
+ };
+ use uuid::Uuid;
+
+-pub const SCHEMA_VERSION: i64 = 6;
++pub const SCHEMA_VERSION: i64 = 7;
+
+ #[derive(Clone)]
+ pub struct Store {
+@@ -110,6 +114,11 @@ fn migrate_release(db: &Connection) -> Result<()> {
+     db.execute_batch(include_str!("release.sql"))?;
+     db.execute_batch(include_str!("reports.sql"))?;
+     db.execute_batch("ALTER TABLE connections ADD COLUMN permalink TEXT")?;
++    migrate_psina(db)
++}
++fn migrate_psina(db: &Connection) -> Result<()> {
++    db.execute_batch(include_str!("psina.sql"))?;
++    db.execute_batch(include_str!("psina_lease.sql"))?;
+     db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+     Ok(())
+ }
+@@ -199,6 +208,8 @@ impl Store {
+             migrate_checks(&tx)?;
+         } else if v == 5 {
+             migrate_release(&tx)?;
++        } else if v == 6 {
++            migrate_psina(&tx)?;
+         } else if v != SCHEMA_VERSION {
+             return Err(Error::new(
+                 "unsupported_version",
+diff --git a/crates/potask-store/src/psina.rs b/crates/potask-store/src/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ae8532dca127d537f4ec2085bcabcd33ed2af67
+--- /dev/null
++++ b/crates/potask-store/src/psina.rs
+@@ -0,0 +1,109 @@
++//! Private embedding API. Only the trusted adapter calls this, after mTLS
++//! authorization. Never dispatch public Store::call operations to this module.
++use super::*;
++
++fn fresh(input: &Value) -> Result<()> {
++    let ms = Utc::now().timestamp_millis();
++    if input["expires_at_ms"]
++        .as_i64()
++        .is_some_and(|t| t > ms && t <= ms + 5000)
++    {
++        Ok(())
++    } else {
++        Err(Error::auth())
++    }
++}
++
++fn principal(db: &Connection, input: &Value, project: &str) -> Result<account::Actor> {
++    let user = psina_identity::actor(db, input)?;
++    let (role, archived, username): (String, bool, String) = db.query_row(
++        "SELECT m.role,p.archived,u.username FROM members m JOIN projects p ON p.id=m.project
++         JOIN users u ON u.id=m.user_id WHERE m.project=? AND m.user_id=?",
++        params![project, user],
++        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
++    )?;
++    let mut a = account::Actor {
++        id: user,
++        username,
++        owner: None,
++        admin: false,
++        role,
++        archived,
++        home: Some(project.into()),
++        scopes: vec![],
++    };
++    if input.get("agent").is_some() {
++        let agent = text(input, "agent")?;
++        let (name, scopes): (String, String) = db.query_row(
++            "SELECT u.username,s.scopes FROM users u JOIN sessions s ON s.user_id=u.id
++             WHERE u.id=? AND u.owner_id=? AND s.project=? AND s.expires>?",
++            params![agent, a.id, project, now()],
++            |r| Ok((r.get(0)?, r.get(1)?)),
++        )?;
++        a.owner = Some(a.id);
++        a.id = agent.into();
++        a.username = name;
++        a.scopes = serde_json::from_str(&scopes)?;
++    }
++    Ok(a)
++}
++
++impl Store {
++    /// Separate from bearer-token APIs. The caller must authenticate PSina,
++    /// choose the installation and verify the live assignment before every call.
++    pub fn psina(&self, op: &str, input: Value) -> Result<Value> {
++        let _guard = self.writer.lock().map_err(|_| Error::internal())?;
++        if backup::paused(&self.root)? {
++            return Err(Error::forbidden());
++        }
++        let mut db = connect(&self.root, false)?;
++        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
++        let result = if matches!(op, "identify" | "link" | "mode") {
++            psina_identity::execute(&tx, op, &input)?
++        } else {
++            fresh(&input)?;
++            let project = text(&input, "project_id")?;
++            let team = text(&input, "team_id")?;
++            let actor = principal(&tx, &input, project)?;
++            let agent = actor.owner.is_some();
++            let ctx = Request {
++                db: &tx,
++                store: self,
++                actor,
++                project,
++                op,
++                input: &input,
++            };
++            let allowed = |action| ctx.actor.allows(action);
++            let result = match op {
++                "task.list" | "task.search" | "task.get" | "attachment.get" | "task.transition"
++                    if !agent && allowed(op) && (!ctx.actor.archived || !is_write(op)) =>
++                {
++                    psina_scope::execute(&ctx, team)?
++                }
++                "proposal.decide" if !agent && !ctx.actor.archived && allowed(op) => {
++                    psina_lease::execute(&ctx, team)?
++                }
++                "assignment.claim" | "task.propose" | "assignment.revoke" | "proposal.receipt"
++                    if agent
++                        && !ctx.actor.archived
++                        && [
++                            "assignment.claim",
++                            "assignment.submit",
++                            "proposal.create",
++                            "task.context",
++                        ]
++                        .into_iter()
++                        .all(allowed) =>
++                {
++                    psina_lease::execute(&ctx, team)?
++                }
++                _ => return Err(Error::forbidden()),
++            };
++            fresh(&input)?;
++            result
++        };
++        tx.commit()?;
++        Ok(result)
++    }
++}
+diff --git a/crates/potask-store/src/psina.sql b/crates/potask-store/src/psina.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb9fd37a825822e95ec893c4ed548c99148a93b9
+--- /dev/null
++++ b/crates/potask-store/src/psina.sql
+@@ -0,0 +1,52 @@
++-- Schema 7. V6 only activated humans by setting their password. A pending
++-- invitation or leftover session alone cannot prove activation.
++ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1));
++UPDATE users SET active=1 WHERE password_hash IS NOT NULL OR owner_id IS NOT NULL;
++DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE active=0);
++CREATE TRIGGER psina_agent_active AFTER INSERT ON users
++WHEN NEW.owner_id IS NOT NULL
++BEGIN
++    UPDATE users SET active=1 WHERE id=NEW.id;
++END;
++
++CREATE TABLE psina_state (
++    id INTEGER PRIMARY KEY CHECK(id=1),
++    installation TEXT COLLATE BINARY UNIQUE CHECK(installation<>''),
++    mode TEXT NOT NULL CHECK(mode IN ('standalone','pilot','managed')),
++    CHECK(mode='standalone' OR installation IS NOT NULL)
++) STRICT;
++INSERT INTO psina_state(id,mode) VALUES(1,'standalone');
++
++CREATE TABLE psina_links (
++    user_id TEXT PRIMARY KEY REFERENCES users(id),
++    installation TEXT COLLATE BINARY NOT NULL REFERENCES psina_state(installation),
++    subject TEXT COLLATE BINARY NOT NULL CHECK(subject<>''),
++    UNIQUE(installation,subject)
++) STRICT;
++CREATE TABLE psina_pilot (
++    user_id TEXT PRIMARY KEY REFERENCES psina_links(user_id)
++) STRICT;
++
++-- Only an actual password login after upgrade can establish this proof.
++-- A session is still usable locally after the short proof window ends.
++CREATE TABLE psina_logins (
++    digest TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,
++    issued INTEGER NOT NULL
++) STRICT;
++
++CREATE VIEW psina_policy AS
++    SELECT u.id, u.active, u.password_hash IS NOT NULL AS local_login,
++           l.user_id IS NOT NULL AS linked,
++           (s.mode='managed' OR p.user_id IS NOT NULL) AS managed
++    FROM users u CROSS JOIN psina_state s
++    LEFT JOIN psina_links l ON l.user_id=u.id
++    LEFT JOIN psina_pilot p ON p.user_id=u.id
++    WHERE u.owner_id IS NULL;
++
++-- Only active humans can keep a project accessible. A local owner must
++-- remain available for an explicit rollback to standalone as well.
++CREATE VIEW psina_owners AS
++    SELECT m.project, m.user_id, u.local_login,
++           CASE WHEN u.managed THEN u.linked ELSE u.local_login END AS available
++    FROM members m JOIN psina_policy u ON u.id=m.user_id
++    WHERE m.role='owner' AND u.active=1;
+diff --git a/crates/potask-store/src/psina_identity.rs b/crates/potask-store/src/psina_identity.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2854e1bc5af6ff26900917146b1d377f28fbe7cd
+--- /dev/null
++++ b/crates/potask-store/src/psina_identity.rs
+@@ -0,0 +1,204 @@
++//! Trusted adapter only. Every operation shares the store transaction with
++//! local authentication, invitation redemption and project membership changes.
++use super::*;
++use std::collections::BTreeSet;
++
++fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
++    input[key]
++        .as_str()
++        .filter(|s| (1..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))
++        .ok_or_else(Error::auth)
++}
++
++fn installation<'a>(db: &Connection, input: &'a Value) -> Result<&'a str> {
++    if db.is_autocommit() {
++        return Err(Error::internal());
++    }
++    let id = field(input, "installation")?;
++    if !db
++        .prepare(
++            "SELECT 1 FROM psina_state WHERE id=1 AND (installation IS NULL OR installation=?)",
++        )?
++        .exists([id])?
++    {
++        return Err(Error::forbidden());
++    }
++    Ok(id)
++}
++
++/// Current human only. Project role and team must be checked separately.
++pub(super) fn actor(db: &Connection, input: &Value) -> Result<String> {
++    let site = installation(db, input)?;
++    let id = field(input, "local_id")?;
++    let sub = field(input, "subject")?;
++    db.query_row(
++        "SELECT p.id FROM psina_policy p JOIN psina_links l ON l.user_id=p.id
++         WHERE l.installation=? AND l.subject=? AND p.id=? AND p.active=1 AND p.managed=1",
++        params![site, sub, id],
++        |r| r.get(0),
++    )
++    .optional()?
++    .ok_or_else(Error::auth)
++}
++
++// A code for first-time local administration or backup recovery never
++// authorizes linking. Only the current invitation for an actual member does.
++fn identify(db: &Connection, token: &str) -> Result<(String, bool)> {
++    let hash = digest(token);
++    let at = now();
++    let mut query = db.prepare(
++        "SELECT p.id,0 FROM psina_logins f JOIN sessions s ON s.digest=f.digest
++         JOIN psina_policy p ON p.id=s.user_id
++         WHERE f.digest=?1 AND f.issued<=?2 AND f.issued>?2-300 AND s.expires>?2
++           AND s.project IS NULL AND p.active=1 AND p.local_login=1 AND p.managed=0
++         UNION ALL
++         SELECT i.user_id,1 FROM invitations i JOIN psina_policy p ON p.id=i.user_id
++         JOIN members m ON m.project=i.project AND m.user_id=i.user_id
++         JOIN projects project ON project.id=m.project
++         WHERE i.digest=?1 AND i.expires>?2 AND p.active=0 AND p.local_login=0
++           AND p.linked=0 AND project.archived=0",
++    )?;
++    let mut rows = query.query(params![hash, at])?;
++    let row = rows.next()?.ok_or_else(Error::auth)?;
++    let proof = (row.get(0)?, row.get(1)?);
++    if rows.next()?.is_some() {
++        return Err(Error::auth());
++    }
++    Ok(proof)
++}
++
++fn link(db: &Connection, site: &str, input: &Value) -> Result<Value> {
++    let id = field(input, "local_id")?;
++    let subject = field(input, "subject")?;
++    let token = field(input, "token")?;
++    let (proven, invitation) = identify(db, token)?;
++    if proven != id {
++        return Err(Error::auth());
++    }
++    db.execute(
++        "UPDATE psina_state SET installation=? WHERE id=1 AND installation IS NULL",
++        [site],
++    )?;
++    let inserted = db.execute(
++        "INSERT INTO psina_links(user_id,installation,subject) VALUES (?,?,?)
++         ON CONFLICT(user_id) DO NOTHING",
++        params![id, site, subject],
++    )?;
++    if inserted == 0
++        && !db
++            .prepare("SELECT 1 FROM psina_links WHERE user_id=? AND installation=? AND subject=?")?
++            .exists(params![id, site, subject])?
++    {
++        return Err(Error::forbidden());
++    }
++    if invitation {
++        if db.execute(
++            "DELETE FROM invitations WHERE user_id=? AND digest=? AND expires>?",
++            params![id, digest(token), now()],
++        )? != 1
++        {
++            return Err(Error::auth());
++        }
++        db.execute("UPDATE users SET active=1 WHERE id=?", [id])?;
++    }
++    Ok(json!({"ok":true,"local_id":id,"subject":subject}))
++}
++
++fn mode(db: &Connection, input: &Value) -> Result<Value> {
++    let mode = field(input, "mode")?;
++    let users = match input.get("pilot") {
++        None => &[][..],
++        Some(Value::Array(items)) => items.as_slice(),
++        _ => return Err(Error::forbidden()),
++    };
++    if !matches!(mode, "managed" | "standalone" | "pilot") || (mode == "pilot") == users.is_empty()
++    {
++        return Err(Error::forbidden());
++    }
++    let mut pilot = BTreeSet::new();
++    for item in users {
++        let id = item.as_str().ok_or_else(Error::forbidden)?;
++        if !pilot.insert(id.to_owned())
++            || !db
++                .prepare("SELECT 1 FROM psina_policy WHERE id=? AND active=1 AND linked=1")?
++                .exists([id])?
++        {
++            return Err(Error::forbidden());
++        }
++    }
++    let old: String = db.query_row("SELECT mode FROM psina_state WHERE id=1", [], |r| r.get(0))?;
++    let previous = db
++        .prepare("SELECT user_id FROM psina_pilot")?
++        .query_map([], |r| r.get::<_, String>(0))?
++        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
++    let result = json!({"ok":true,"mode":mode});
++    if mode == old && previous == pilot {
++        return Ok(result);
++    }
++    if mode != "standalone"
++        && !db
++            .prepare("SELECT 1 FROM psina_policy WHERE active=1 AND linked=1")?
++            .exists([])?
++    {
++        return Err(Error::forbidden());
++    }
++    db.execute("UPDATE psina_state SET mode=? WHERE id=1", [mode])?;
++    db.execute("DELETE FROM psina_pilot", [])?;
++    for id in &pilot {
++        db.execute("INSERT INTO psina_pilot(user_id) VALUES(?)", [id])?;
++    }
++    if db
++        .prepare(
++            "SELECT 1 FROM projects p WHERE NOT EXISTS(
++             SELECT 1 FROM psina_owners o WHERE o.project=p.id AND o.available)
++          OR NOT EXISTS(SELECT 1 FROM psina_owners o WHERE o.project=p.id AND o.local_login)",
++        )?
++        .exists([])?
++    {
++        return Err(Error::new(
++            "last_owner",
++            "В проекте должен остаться доступный владелец.",
++        ));
++    }
++    // Agent sessions also encode scopes, project and deadline. Rotate the
++    // unexported digest instead of dropping those local constraints. Rotation
++    // releases a running lease, including when leaving managed mode.
++    let rotate = |user: Option<&str>| -> Result<()> {
++        db.execute(
++            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users
++             WHERE owner_id IS NULL AND (?1 IS NULL OR id=?1))",
++            [user],
++        )?;
++        db.execute(
++            "UPDATE sessions SET digest=lower(hex(randomblob(32)))
++             WHERE user_id IN (SELECT id FROM users WHERE owner_id IS NOT NULL
++              AND (?1 IS NULL OR owner_id=?1))",
++            [user],
++        )?;
++        Ok(())
++    };
++    if old == "managed" || mode == "managed" {
++        rotate(None)?;
++    } else {
++        for id in previous.symmetric_difference(&pilot) {
++            rotate(Some(id))?;
++        }
++    }
++    Ok(result)
++}
++
++pub(super) fn execute(db: &Connection, op: &str, input: &Value) -> Result<Value> {
++    let site = installation(db, input)?;
++    match op {
++        "identify" => {
++            let (id, _) = identify(db, field(input, "token")?)?;
++            Ok(json!({"local_id":id}))
++        }
++        "link" => link(db, site, input),
++        "mode" => mode(db, input),
++        _ => Err(Error::forbidden()),
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/potask-store/src/psina_identity/tests.rs b/crates/potask-store/src/psina_identity/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1df084c21361cbc9403eb9b4915e5733b6fe9b34
+--- /dev/null
++++ b/crates/potask-store/src/psina_identity/tests.rs
+@@ -0,0 +1,306 @@
++use super::*;
++
++struct Site {
++    store: Store,
++    project: Value,
++    admin: Value,
++    dir: tempfile::TempDir,
++}
++
++fn activate(store: &Store, code: &str) -> Result<Value> {
++    store.call(
++        "auth.activate",
++        "",
++        json!({
++            "username":"lead","password":"testing-password","code":code
++        }),
++    )
++}
++
++impl Site {
++    fn new() -> Result<Self> {
++        let dir = tempfile::tempdir()?;
++        Store::init(dir.path(), "first")?;
++        let store = Store::open(dir.path())?;
++        assert!(
++            store
++                .psina("identify", json!({"installation":"site","token":"first"}))
++                .is_err()
++        );
++        let admin = activate(&store, "first")?;
++        let project = store.call(
++            "project.create",
++            admin["token"].as_str().unwrap(),
++            json!({
++                "idempotency_key":uid(),"name":"Tide","key":"TIDE"
++            }),
++        )?["id"]
++            .clone();
++        Ok(Self {
++            store,
++            project,
++            admin,
++            dir,
++        })
++    }
++
++    fn write(&self, op: &str, mut input: Value) -> Result<Value> {
++        input["idempotency_key"] = json!(uid());
++        input["project_id"] = self.project.clone();
++        self.store
++            .call(op, self.admin["token"].as_str().unwrap(), input)
++    }
++    fn invoke(&self, op: &str, mut input: Value) -> Result<Value> {
++        input["installation"] = json!("site");
++        self.store.psina(op, input)
++    }
++    fn link(&self, account: &Value, subject: &str) -> Result<Value> {
++        let token = account.get("token").unwrap_or(&account["code"]);
++        let id = self.invoke("identify", json!({"token":token}))?["local_id"].clone();
++        assert_eq!(id, account["user_id"]);
++        self.invoke(
++            "link",
++            json!({"local_id":id,"subject":subject,"token":token}),
++        )
++    }
++    fn local_login(&self) -> Result<Value> {
++        self.store.call(
++            "auth.login",
++            "",
++            json!({"username":"lead","password":"testing-password"}),
++        )
++    }
++}
++
++#[test]
++fn invitation_is_single_use_and_cleanup_preserves_a_passwordless_human() -> Result<()> {
++    let s = Site::new()?;
++    let invite = json!({"username":"artist","role":"owner"});
++    let old = s.write("member.add", invite.clone())?;
++    let current = s.write("member.add", invite.clone())?;
++    let id = &current["user_id"];
++    assert_eq!(&old["user_id"], id);
++    assert!(s.link(&old, "artist").is_err());
++    assert!(
++        s.invoke(
++            "link",
++            json!({"local_id":id,"subject":"artist","token":s.admin["token"]})
++        )
++        .is_err()
++    );
++    assert!(
++        s.write("member.revoke", json!({"user_id":s.admin["user_id"]}))
++            .is_err()
++    );
++    // Neither an invitation nor an owner with no local credential permits
++    // removing the last owner able to sign in after standalone rollback.
++    s.link(&current, "Artist")?;
++    assert!(s.link(&current, "Artist").is_err());
++    assert_eq!(
++        s.write("member.add", json!({"username":"lead","role":"member"}))
++            .unwrap_err()
++            .code,
++        "last_owner"
++    );
++    let repeated = s.write("member.add", invite.clone())?;
++    assert!(repeated.get("code").is_none());
++    s.write("member.revoke", json!({"user_id":id}))?;
++    let db = connect(s.dir.path(), false)?;
++    assert!(
++        db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND password_hash IS NULL")?
++            .exists([id.as_str().unwrap()])?
++    );
++    let restored = s.write("member.add", invite)?;
++    assert_eq!(&restored["user_id"], id);
++    assert!(restored.get("code").is_none());
++    let pending = s.write("member.add", json!({"username":"pending","role":"member"}))?;
++    db.execute(
++        "UPDATE invitations SET expires=unixepoch() WHERE user_id=?",
++        [pending["user_id"].as_str().unwrap()],
++    )?;
++    assert!(s.link(&pending, "pending").is_err());
++    s.write("member.revoke", json!({"user_id":pending["user_id"]}))?;
++    assert!(
++        !db.prepare("SELECT 1 FROM users WHERE lookup='pending'")?
++            .exists([])?
++    );
++    Ok(())
++}
++
++#[test]
++fn pilot_and_managed_require_exact_links_and_rotate_legacy_agents() -> Result<()> {
++    let s = Site::new()?;
++    let db = connect(s.dir.path(), false)?;
++    let agent = s.write(
++        "agent.create",
++        json!({"name":"assistant","scopes":["task.get"]}),
++    )?;
++    let legacy = agent["token"].as_str().unwrap();
++    assert!(s.invoke("identify", json!({"token":legacy})).is_err());
++    let local = s.admin["token"].as_str().unwrap();
++    let who = |token: &str| s.store.call("whoami", token, json!({}));
++    let person = s.write("member.add", json!({"username":"artist","role":"member"}))?;
++    s.link(&person, "Artist")?;
++    assert_eq!(
++        s.invoke("mode", json!({"mode":"managed"}))
++            .unwrap_err()
++            .code,
++        "last_owner"
++    );
++    s.invoke("mode", json!({"mode":"pilot","pilot":[person["user_id"]]}))?;
++    assert!(who(local).is_ok() && who(legacy).is_ok());
++    let identity = |site: &str, subject: &str, user: &Value| {
++        let tx = rusqlite::Transaction::new_unchecked(&db, TransactionBehavior::Immediate)?;
++        actor(
++            &tx,
++            &json!({"installation":site,"local_id":user,"subject":subject}),
++        )
++    };
++    assert!(identity("site", "Artist", &person["user_id"]).is_ok());
++    assert!(identity("site", "artist", &person["user_id"]).is_err());
++    assert!(identity("Site", "Artist", &person["user_id"]).is_err());
++    assert!(identity("site", "Artist", &s.admin["user_id"]).is_err());
++    assert!(s.link(&s.admin, "Artist").is_err());
++    s.link(&s.admin, "artist")?;
++    assert!(s.link(&s.admin, "changed").is_err());
++    assert!(identity("site", "artist", &s.admin["user_id"]).is_err());
++    s.invoke("mode", json!({"mode":"managed"}))?;
++    assert!(identity("site", "artist", &s.admin["user_id"]).is_ok());
++    assert!(who(local).is_err() && who(legacy).is_err() && s.local_login().is_err());
++    assert!(
++        db.prepare(
++            "SELECT 1 FROM sessions WHERE user_id=? AND digest<>? AND project=?
++         AND expires>unixepoch() AND json_extract(scopes,'$[0]')='task.get'"
++        )?
++        .exists(params![
++            agent["agent_id"].as_str(),
++            digest(legacy),
++            s.project.as_str()
++        ])?
++    );
++    s.invoke("mode", json!({"mode":"standalone"}))?;
++    assert!(identity("site", "artist", &s.admin["user_id"]).is_err());
++    assert!(who(local).is_err() && who(legacy).is_err());
++    let fresh = s.local_login()?;
++    assert_eq!(fresh["user_id"], s.admin["user_id"]);
++    db.execute("UPDATE psina_logins SET issued=unixepoch()-300", [])?;
++    assert!(s.link(&fresh, "artist").is_err());
++    assert!(who(fresh["token"].as_str().unwrap()).is_ok());
++    Ok(())
++}
++
++#[test]
++fn backup_requires_local_recovery_and_does_not_reinvite_linked_owners() -> Result<()> {
++    let s = Site::new()?;
++    let invited = s.write("member.add", json!({"username":"artist","role":"owner"}))?;
++    s.link(&invited, "Artist")?;
++    s.link(&s.admin, "Lead")?;
++    s.invoke("mode", json!({"mode":"managed"}))?;
++    let destination = tempfile::tempdir()?;
++    let copy = destination.path().join("copy");
++    let recovery = destination.path().join("recovery");
++    backup::create(s.dir.path(), &copy)?;
++    backup::restore(&copy, &recovery, "restored")?;
++    assert!(backup::renew_owner(&recovery, "artist", "unwanted").is_err());
++    let store = Store::open(&recovery)?;
++    let admin = activate(&store, "restored")?;
++    backup::resume(&recovery)?;
++    assert_eq!(admin["user_id"], s.admin["user_id"]);
++    let existing = store.call(
++        "member.add",
++        admin["token"].as_str().unwrap(),
++        json!({
++            "username":"artist","role":"owner","project_id":s.project,"idempotency_key":uid()
++        }),
++    )?;
++    assert_eq!(existing["user_id"], invited["user_id"]);
++    assert!(existing.get("code").is_none());
++    assert!(s.local_login().is_err());
++    Ok(())
++}
++
++#[test]
++fn managed_activation_keeps_the_invitation_until_a_verified_link() -> Result<()> {
++    let s = Site::new()?;
++    s.link(&s.admin, "lead")?;
++    let invite = s.write("member.add", json!({"username":"player","role":"member"}))?;
++    s.invoke("mode", json!({"mode":"managed"}))?;
++    let local = json!({"username":"player","code":invite["code"],"password":"testing-password"});
++    assert!(s.store.call("auth.activate", "", local.clone()).is_err());
++    assert!(s.link(&invite, "lead").is_err());
++    s.link(&invite, "player")?;
++    s.invoke("mode", json!({"mode":"standalone"}))?;
++    assert!(s.store.call("auth.activate", "", local).is_err());
++    assert!(
++        s.store
++            .call(
++                "auth.login",
++                "",
++                json!({"username":"player","password":"testing-password"})
++            )
++            .is_err()
++    );
++    Ok(())
++}
++
++#[test]
++fn upgrade_v6_does_not_authorize_an_unactivated_legacy_session() -> Result<()> {
++    let dir = tempfile::tempdir()?;
++    let db = connect(dir.path(), true)?;
++    for sql in [
++        include_str!("../v1.sql"),
++        include_str!("../planning.sql"),
++        include_str!("../delegation.sql"),
++        include_str!("../feed.sql"),
++        include_str!("../evidence.sql"),
++        include_str!("../quality.sql"),
++        include_str!("../imports.sql"),
++        include_str!("../extensions.sql"),
++        include_str!("../checks.sql"),
++        include_str!("../release.sql"),
++        include_str!("../reports.sql"),
++    ] {
++        db.execute_batch(sql)?;
++    }
++    db.execute_batch(
++        "ALTER TABLE connections ADD COLUMN permalink TEXT;
++         PRAGMA user_version=6;
++         INSERT INTO users(id,username,lookup,password_hash,admin)
++         VALUES('a','Artist','artist','fixture',1),('b','Pending','pending',NULL,0);
++         INSERT INTO projects(id,key,name) VALUES('p','TIDE','Tide');
++         INSERT INTO teams(id,project,name) VALUES('env','p','Environment');
++         INSERT INTO members VALUES('p','a','owner','env'),('p','b','owner',NULL);
++         INSERT INTO tasks(id,project,key,number,kind,status,revision,archived,fields)
++         VALUES('t','p','TIDE-1',1,'task','todo',1,0,json_object('title','Wave','assignee_id','a'));
++         INSERT INTO comments VALUES('c','p','t','a','Wave','2026',1);",
++    )?;
++    for user in ["a", "b"] {
++        db.execute(
++            "INSERT INTO sessions(digest,user_id,expires) VALUES (?,?,unixepoch()+3600)",
++            params![digest(user), user],
++        )?;
++    }
++    for _ in 0..2 {
++        let store = Store::open(dir.path())?;
++        assert_eq!(store.call("whoami", "a", json!({}))?["user_id"], "a");
++        assert!(store.call("whoami", "b", json!({})).is_err());
++        for token in ["a", "b"] {
++            assert!(
++                store
++                    .psina("identify", json!({"installation":"site","token":token}))
++                    .is_err()
++            );
++        }
++        assert_eq!(
++            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
++            7
++        );
++        assert!(db.prepare(
++            "SELECT 1 FROM users u JOIN members m ON m.user_id=u.id JOIN comments c ON c.author=u.id
++             JOIN tasks t ON t.id=c.task WHERE u.id='a' AND u.active=1 AND m.team_id='env'
++             AND json_extract(t.fields,'$.assignee_id')=u.id"
++        )?.exists([])?);
++        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
++    }
++    Ok(())
++}
+diff --git a/crates/potask-store/src/psina_lease.rs b/crates/potask-store/src/psina_lease.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdfc4974aa3e1f6a4fd1f4bc87073308bbd94dfe
+--- /dev/null
++++ b/crates/potask-store/src/psina_lease.rs
+@@ -0,0 +1,655 @@
++//! PSina reserves a task operation, POTaskUHA leases the local assignment.
++//! The caller owns one IMMEDIATE transaction. A proposal and its receipt must
++//! commit together, or a failed second step must undo assignment.submit.
++use super::*;
++
++fn lost() -> Error {
++    Error::new("lease_lost", "Поручение или аренда перестали действовать.")
++}
++
++fn id<'a>(input: &'a Value, field: &str) -> Result<&'a str> {
++    input[field]
++        .as_str()
++        .filter(|s| {
++            !s.is_empty() && s.len() <= 255 && s.trim() == *s && !s.contains(char::is_control)
++        })
++        .ok_or_else(Error::forbidden)
++}
++
++fn fresh(input: &Value) -> Result<()> {
++    let ms = input["expires_at_ms"].as_i64().ok_or_else(lost)?;
++    if !(1..=5000).contains(&ms.saturating_sub(Utc::now().timestamp_millis())) {
++        return Err(lost());
++    }
++    Ok(())
++}
++
++fn native(ctx: &Request, op: &str, mut input: Value) -> Result<Value> {
++    if !ctx.actor.allows(op) {
++        return Err(Error::forbidden());
++    }
++    input["request_id"] = ctx.input["request_id"].clone();
++    delegation::execute(&Request {
++        input: &input,
++        op,
++        actor: ctx.actor.clone(),
++        ..*ctx
++    })
++}
++
++struct Ticket<'a> {
++    request: &'a str,
++    decision: &'a str,
++    grant: &'a str,
++    generation: i64,
++    task: &'a str,
++    assignment: &'a str,
++    binding: String,
++}
++
++struct Lease {
++    generation: i64,
++    until: String,
++    revision: i64,
++    evidence: String,
++    proposal: Option<String>,
++    fingerprint: Option<String>,
++    active: bool,
++}
++
++impl Ticket<'_> {
++    // Match both replay keys and the complete authorization, never just the
++    // assignment ID. The same grant can have multiple independent uses.
++    fn lookup(&self, ctx: &Request) -> Result<Option<Lease>> {
++        let row = ctx
++            .db
++            .query_row(
++                "SELECT l.request_id=?1 AND l.decision_id=?2 AND l.grant_id=?3 AND l.generation=?4
++               AND g.binding=?5 AND l.assignment=?6 AND l.project=?7 AND l.task=?8 AND l.agent=?9,
++             l.local_generation,l.lease_until,l.revision,l.evidence,l.proposal_id,l.fingerprint,
++             g.generation=l.generation AND g.revoked=0 AND a.status='running'
++               AND a.agent=l.agent AND a.generation=l.local_generation AND a.lease_until>?10
++               AND a.deadline>?10
++             FROM psina_leases l JOIN psina_lease_grants g ON l.grant_id=g.grant_id
++             JOIN assignments a ON a.id=l.assignment WHERE l.request_id=?1 OR l.decision_id=?2",
++                params![
++                    self.request,
++                    self.decision,
++                    self.grant,
++                    self.generation,
++                    self.binding,
++                    self.assignment,
++                    ctx.project,
++                    self.task,
++                    ctx.actor.id,
++                    now()
++                ],
++                |r| {
++                    Ok((
++                        r.get::<_, bool>(0)?,
++                        Lease {
++                            generation: r.get(1)?,
++                            until: r.get(2)?,
++                            revision: r.get(3)?,
++                            evidence: r.get(4)?,
++                            proposal: r.get(5)?,
++                            fingerprint: r.get(6)?,
++                            active: r.get(7)?,
++                        },
++                    ))
++                },
++            )
++            .optional()?;
++        match row {
++            Some((true, lease)) => Ok(Some(lease)),
++            Some((false, _)) => Err(lost()),
++            None => Ok(None),
++        }
++    }
++
++    fn claim(&self, ctx: &Request) -> Result<Lease> {
++        // Advancing the grant fences the old worker before claiming a new
++        // generation, even when both generations map to the same local agent.
++        ctx.db.execute(
++            "INSERT INTO psina_lease_grants(grant_id,binding,generation) VALUES(?,?,?)
++             ON CONFLICT(grant_id) DO UPDATE SET generation=excluded.generation,revoked=0
++             WHERE binding=excluded.binding AND generation<excluded.generation",
++            params![self.grant, self.binding, self.generation],
++        )?;
++        let valid: bool = ctx.db.query_row(
++            "SELECT binding=? AND generation=? AND revoked=0 FROM psina_lease_grants WHERE grant_id=?",
++            params![self.binding,self.generation,self.grant],|r|r.get(0))?;
++        if !valid {
++            return Err(lost());
++        }
++        ctx.db.query_row(
++            "SELECT 1 FROM assignments WHERE project=? AND task=? AND id=?",
++            params![ctx.project, self.task, self.assignment],
++            |_| Ok(()),
++        )?;
++        let facts = native(ctx, "task.context", json!({"task_id":self.task,"limit":1}))?;
++        let job = native(
++            ctx,
++            "assignment.claim",
++            json!({"assignment_id":self.assignment}),
++        )?;
++        ctx.db.execute(
++            "INSERT INTO psina_leases(request_id,decision_id,grant_id,generation,project,task,
++             assignment,agent,local_generation,lease_until,revision,evidence)
++             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
++            params![
++                self.request,
++                self.decision,
++                self.grant,
++                self.generation,
++                ctx.project,
++                self.task,
++                self.assignment,
++                ctx.actor.id,
++                job["generation"].as_i64(),
++                job["lease_until"].as_str(),
++                facts["revision"].as_i64(),
++                facts["facts"][0]["id"].as_str()
++            ],
++        )?;
++        self.lookup(ctx)?.ok_or_else(lost)
++    }
++
++    fn submit(&self, ctx: &Request, lease: &Lease) -> Result<Value> {
++        let v = ctx.input;
++        let fingerprint = digest(
++            &json!([
++                v["lease_generation"],
++                v["expected_revision"],
++                v["evidence_id"],
++                v["hypothesis"],
++                v["body"]
++            ])
++            .to_string(),
++        );
++        if let Some(proposal) = &lease.proposal {
++            if lease.fingerprint.as_ref() != Some(&fingerprint) {
++                return Err(lost());
++            }
++            return Ok(self.receipt(lease, proposal));
++        }
++        if !lease.active
++            || v["lease_generation"] != lease.generation
++            || v["expected_revision"] != lease.revision
++            || v["evidence_id"] != lease.evidence
++        {
++            return Err(lost());
++        }
++        native(
++            ctx,
++            "assignment.submit",
++            json!({"assignment_id":self.assignment,
++            "generation":lease.generation,"result":v["hypothesis"]}),
++        )?;
++        let proposal = native(
++            ctx,
++            "proposal.create",
++            json!({"task_id":self.task,
++            "assignment_id":self.assignment,"expected_revision":lease.revision,
++            "evidence_ids":[lease.evidence],"hypothesis":v["hypothesis"],
++            "action":{"kind":"comment.add","text":v["body"]}}),
++        )?;
++        let pid = id(&proposal, "id")?;
++        // The native submit cleared lease_until. Use the original upper
++        // bound as well, so context validation cannot outlive this lease.
++        let deadline = chrono::DateTime::parse_from_rfc3339(&lease.until)
++            .map_err(|_| lost())?
++            .timestamp();
++        if proposal["status"] != "pending"
++            || now() >= deadline
++            || ctx.db.execute(
++                "UPDATE psina_leases SET proposal_id=?,fingerprint=?
++             WHERE request_id=? AND proposal_id IS NULL",
++                params![pid, fingerprint, self.request],
++            )? != 1
++        {
++            return Err(lost());
++        }
++        Ok(self.receipt(lease, pid))
++    }
++
++    // Immutable receipt of creation. Never return the body, agent context or
++    // a live view of a later human decision to a retrying worker.
++    fn receipt(&self, lease: &Lease, proposal: &str) -> Value {
++        json!({"proposal_id":proposal,"assignment_id":self.assignment,
++            "lease_generation":lease.generation,"status":"pending"})
++    }
++
++    fn run(&self, ctx: &Request) -> Result<Value> {
++        let lease = self.lookup(ctx)?;
++        match ctx.op {
++            "assignment.claim" => {
++                let lease = match lease {
++                    Some(l) => l,
++                    None => self.claim(ctx)?,
++                };
++                if !lease.active && lease.proposal.is_none() {
++                    return Err(lost());
++                }
++                Ok(
++                    json!({"assignment_id":self.assignment,"lease_generation":lease.generation,
++                    "lease_until":lease.until,"expected_revision":lease.revision,
++                    "evidence_id":lease.evidence}),
++                )
++            }
++            "assignment.revoke" => {
++                // A cancellation can beat the original reservation in transit.
++                // Record that boundary even if no local lease was created.
++                ctx.db.query_row(
++                    "SELECT 1 FROM assignments WHERE project=? AND task=? AND id=?",
++                    params![ctx.project, self.task, self.assignment],
++                    |_| Ok(()),
++                )?;
++                let changed = ctx.db.execute(
++                    "INSERT INTO psina_lease_grants(grant_id,binding,generation,revoked)
++                     VALUES(?,?,?,1) ON CONFLICT(grant_id) DO UPDATE
++                     SET generation=excluded.generation,revoked=1
++                     WHERE binding=excluded.binding AND (generation<excluded.generation OR
++                           (generation=excluded.generation AND revoked=0))",
++                    params![self.grant, self.binding, self.generation],
++                )?;
++                if changed == 0
++                    && !ctx
++                        .db
++                        .prepare(
++                            "SELECT 1 FROM psina_lease_grants WHERE grant_id=? AND binding=?
++                     AND (generation>? OR (generation=? AND revoked=1))",
++                        )?
++                        .exists(params![
++                            self.grant,
++                            self.binding,
++                            self.generation,
++                            self.generation
++                        ])?
++                {
++                    return Err(lost());
++                }
++                if changed != 0 {
++                    ctx.audit(
++                        Some(self.task),
++                        json!({"assignment_id":self.assignment,
++                        "grant_id":self.grant,"generation":self.generation}),
++                    )?;
++                }
++                Ok(json!({"revoked":true}))
++            }
++            "task.propose" => self.submit(ctx, &lease.ok_or_else(lost)?),
++            "proposal.receipt" => {
++                let l = lease.ok_or_else(Error::missing)?;
++                Ok(self.receipt(&l, l.proposal.as_deref().ok_or_else(Error::missing)?))
++            }
++            _ => Err(Error::forbidden()),
++        }
++    }
++}
++
++fn decide(ctx: &Request, task: &str) -> Result<Value> {
++    if ctx.actor.owner.is_some()
++        || [
++            "agent",
++            "executor_id",
++            "grant_id",
++            "generation",
++            "lease_generation",
++        ]
++        .iter()
++        .any(|k| ctx.input.get(k).is_some())
++    {
++        return Err(Error::forbidden());
++    }
++    let proposal = id(ctx.input, "proposal_id")?;
++    ctx.db.query_row(
++        "SELECT 1 FROM psina_leases WHERE project=? AND task=? AND proposal_id=?",
++        params![ctx.project, task, proposal],
++        |_| Ok(()),
++    )?;
++    let item = native(ctx, "proposal.decide", ctx.input.clone())?;
++    Ok(json!({"proposal_id":proposal,"status":item["status"],"comment_id":item["comment_id"]}))
++}
++
++pub(super) fn execute(ctx: &Request, team: &str) -> Result<Value> {
++    let v = ctx.input;
++    fresh(v)?;
++    let task = id(v, "task_id")?;
++    let owner = ctx.actor.owner.as_deref().unwrap_or(&ctx.actor.id);
++    if ctx.db.is_autocommit()
++        || ctx.actor.archived
++        || v["project_id"] != ctx.project
++        || v["team_id"] != team
++        || v["local_id"] != owner
++    {
++        return Err(Error::forbidden());
++    }
++    psina_scope::check_task(ctx, team, task)?;
++    let installation = id(v, "installation")?;
++    let subject = id(v, "subject")?;
++    ctx.db.query_row(
++        "SELECT 1 FROM psina_policy p JOIN psina_links l ON l.user_id=p.id
++         WHERE p.id=? AND p.active=1 AND p.managed=1 AND l.installation=? AND l.subject=?",
++        params![owner, installation, subject],
++        |_| Ok(()),
++    )?;
++    let result = if ctx.op == "proposal.decide" {
++        decide(ctx, task)?
++    } else {
++        if ctx.actor.owner.is_none()
++            || v["agent"] != ctx.actor.id
++            || ![
++                "assignment.claim",
++                "assignment.submit",
++                "proposal.create",
++                "task.context",
++            ]
++            .iter()
++            .all(|op| ctx.actor.allows(op))
++        {
++            return Err(Error::forbidden());
++        }
++        let executor = id(v, "executor_id")?;
++        Ticket {
++            request: id(v, "request_id")?,
++            decision: id(v, "decision_id")?,
++            grant: id(v, "grant_id")?,
++            generation: v["generation"]
++                .as_i64()
++                .filter(|n| *n > 0)
++                .ok_or_else(lost)?,
++            assignment: id(v, "assignment_id")?,
++            task,
++            binding: digest(
++                &json!([
++                    installation,
++                    subject,
++                    owner,
++                    ctx.project,
++                    team,
++                    task,
++                    ctx.actor.id,
++                    executor
++                ])
++                .to_string(),
++            ),
++        }
++        .run(ctx)?
++    };
++    fresh(v)?;
++    Ok(result)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Barrier;
++
++    struct Fixture {
++        store: Store,
++        db: Connection,
++        base: Value,
++        _root: tempfile::TempDir,
++    }
++
++    impl Fixture {
++        fn setup() -> Self {
++            let root = tempfile::tempdir().unwrap();
++            Store::init(root.path(), "test-only").unwrap();
++            let store = Store::open(root.path()).unwrap();
++            let db = connect(root.path(), false).unwrap();
++            let (owner, agent, project, team, task, assignment) =
++                (uid(), uid(), uid(), uid(), uid(), uid());
++            db.execute(
++                "INSERT INTO users(id,username,lookup,active) VALUES(?,'Alice','alice',1)",
++                [&owner],
++            )
++            .unwrap();
++            db.execute("INSERT INTO users(id,username,lookup,owner_id,active) VALUES(?,'Tool','agent:tool',?,1)",params![agent,owner]).unwrap();
++            db.execute(
++                "INSERT INTO projects(id,key,name) VALUES(?,'PT','Project')",
++                [&project],
++            )
++            .unwrap();
++            db.execute(
++                "INSERT INTO teams(id,project,name) VALUES(?,?,'Art')",
++                params![team, project],
++            )
++            .unwrap();
++            db.execute(
++                "INSERT INTO members(project,user_id,role,team_id) VALUES(?,?,'owner',?)",
++                params![project, owner, team],
++            )
++            .unwrap();
++            db.execute(
++                "INSERT INTO sessions(digest,user_id,expires,project,scopes) VALUES(?,?,?,?,?)",
++                params![
++                    digest("disabled-local-token"),
++                    agent,
++                    now() + 3600,
++                    project,
++                    json!([
++                        "task.context",
++                        "assignment.claim",
++                        "assignment.submit",
++                        "proposal.create"
++                    ])
++                    .to_string()
++                ],
++            )
++            .unwrap();
++            db.execute(
++                "INSERT INTO tasks(id,project,key,number,kind,status,revision,archived,fields)
++                VALUES(?,?,'PT-1',1,'task','open',7,0,?)",
++                params![
++                    task,
++                    project,
++                    json!({"team_id":team,"title":"Review"}).to_string()
++                ],
++            )
++            .unwrap();
++            db.execute("INSERT INTO assignments(id,project,task,created_by,goal,designated,created_at,deadline,status)
++                VALUES(?,?,?,?,'Review',?,?,?,'queued')",params![assignment,project,task,owner,agent,timestamp(),now()+1800]).unwrap();
++            db.execute(
++                "UPDATE psina_state SET installation='test',mode='managed'",
++                [],
++            )
++            .unwrap();
++            db.execute(
++                "INSERT INTO psina_links(user_id,installation,subject) VALUES(?,'test','subject')",
++                [&owner],
++            )
++            .unwrap();
++            let base = json!({"installation":"test","subject":"subject","agent":agent,"local_id":owner,
++                "project_id":project,"task_id":task,"team_id":team,"assignment_id":assignment,
++                "request_id":uid(),"decision_id":uid(),"grant_id":uid(),"generation":4,"executor_id":uid()});
++            Self {
++                store,
++                db,
++                base,
++                _root: root,
++            }
++        }
++
++        fn call(&self, op: &str, input: &Value) -> Result<Value> {
++            let mut input = input.clone();
++            input["expires_at_ms"] = json!(Utc::now().timestamp_millis() + 4900);
++            self.store.psina(op, input)
++        }
++
++        fn proposal(&self, ticket: &Value) -> Value {
++            let lease = self.call("assignment.claim", ticket).unwrap();
++            assert_eq!(lease, self.call("assignment.claim", ticket).unwrap());
++            let mut result = ticket.clone();
++            for key in ["lease_generation", "expected_revision", "evidence_id"] {
++                result[key] = lease[key].clone();
++            }
++            result["hypothesis"] = json!("Review required");
++            result["body"] = json!("Please check");
++            result
++        }
++    }
++
++    #[test]
++    fn psina_lease_late_and_replaced_workers_never_publish() {
++        let f = Fixture::setup();
++        let initial = f.proposal(&f.base);
++        assert!(f.store.call("assignment.submit","disabled-local-token",json!({
++            "project_id":f.base["project_id"],"assignment_id":f.base["assignment_id"],
++            "generation":initial["lease_generation"],"result":"local","idempotency_key":uid()
++        })).is_err());
++        let mut next = f.base.clone();
++        next["request_id"] = json!(uid());
++        next["decision_id"] = json!(uid());
++        next["generation"] = json!(5);
++        let replacement = f.proposal(&next);
++        assert_ne!(replacement["lease_generation"], initial["lease_generation"]);
++        assert!(f.call("task.propose", &initial).is_err());
++        f.call("assignment.revoke", &f.base).unwrap();
++        assert_eq!(
++            f.call("assignment.claim", &next).unwrap()["lease_generation"],
++            replacement["lease_generation"]
++        );
++        f.call("assignment.revoke", &next).unwrap();
++        assert!(f.call("task.propose", &replacement).is_err());
++        assert!(f.call("assignment.claim", &next).is_err());
++        next["request_id"] = json!(uid());
++        next["decision_id"] = json!(uid());
++        assert!(f.call("assignment.claim", &next).is_err());
++        next["generation"] = json!(6);
++        let expired = f.proposal(&next);
++        f.db.execute("UPDATE assignments SET lease_until=?", [now()])
++            .unwrap();
++        assert!(f.call("task.propose", &expired).is_err());
++        assert!(f.call("proposal.receipt", &expired).is_err());
++        assert_eq!(
++            f.db.query_row("SELECT count(*) FROM proposals", [], |r| r.get::<_, i64>(0))
++                .unwrap(),
++            0
++        );
++    }
++
++    #[test]
++    fn psina_lease_replay_rolls_back_partial_submission_and_only_a_human_decides() {
++        let f = Fixture::setup();
++        let proposal = f.proposal(&f.base);
++        for (key, bad) in [
++            ("body", json!("")),
++            ("expected_revision", json!(6)),
++            ("evidence_id", json!("different")),
++            ("lease_generation", json!(999)),
++            ("generation", json!(7)),
++            ("decision_id", json!(uid())),
++            ("request_id", json!(uid())),
++            ("executor_id", json!(uid())),
++            ("task_id", json!(uid())),
++            ("team_id", json!(uid())),
++        ] {
++            let mut changed = proposal.clone();
++            changed[key] = bad;
++            assert!(f.call("task.propose", &changed).is_err());
++        }
++        let mut stale = proposal.clone();
++        stale["expires_at_ms"] = json!(Utc::now().timestamp_millis() - 1);
++        assert!(f.store.psina("task.propose", stale).is_err());
++        assert_eq!(
++            f.db.query_row("SELECT status FROM assignments", [], |r| r
++                .get::<_, String>(0))
++                .unwrap(),
++            "running"
++        );
++        let barrier = Arc::new(Barrier::new(2));
++        let workers = (0..2)
++            .map(|_| {
++                let store = f.store.clone();
++                let barrier = barrier.clone();
++                let mut input = proposal.clone();
++                std::thread::spawn(move || {
++                    barrier.wait();
++                    input["expires_at_ms"] = json!(Utc::now().timestamp_millis() + 4900);
++                    store.psina("task.propose", input).unwrap()
++                })
++            })
++            .collect::<Vec<_>>();
++        let mut replies = workers.into_iter().map(|t| t.join().unwrap());
++        let result = replies.next().unwrap();
++        assert_eq!(result, replies.next().unwrap());
++        assert_eq!(result, f.call("proposal.receipt", &f.base).unwrap());
++        assert_eq!(result["status"], "pending");
++        assert!(result.get("body").is_none());
++        let mut changed = proposal.clone();
++        changed["body"] = json!("Different");
++        assert!(f.call("task.propose", &changed).is_err());
++        let mut decision = f.base.clone();
++        decision["proposal_id"] = result["proposal_id"].clone();
++        decision["decision"] = json!("accept");
++        assert!(f.call("proposal.decide", &decision).is_err());
++        f.db.execute("UPDATE members SET role='viewer'", [])
++            .unwrap();
++        f.db.execute("UPDATE members SET role='owner'", []).unwrap();
++        assert!(f.call("proposal.decide", &decision).is_err());
++        decision.as_object_mut().unwrap().remove("agent");
++        assert!(f.call("proposal.decide", &decision).is_err());
++        for field in [
++            "executor_id",
++            "grant_id",
++            "generation",
++            "decision_id",
++            "assignment_id",
++        ] {
++            decision.as_object_mut().unwrap().remove(field);
++        }
++        let accepted = f.call("proposal.decide", &decision).unwrap();
++        assert_eq!(accepted["status"], "accepted");
++        assert_eq!(accepted, f.call("proposal.decide", &decision).unwrap());
++        assert_eq!(
++            f.db.query_row("SELECT count(*) FROM proposals", [], |r| r.get::<_, i64>(0))
++                .unwrap(),
++            1
++        );
++        assert_eq!(
++            f.db.query_row(
++                "SELECT count(*) FROM comments WHERE author=?",
++                [f.base["local_id"].as_str().unwrap()],
++                |r| r.get::<_, i64>(0)
++            )
++            .unwrap(),
++            1
++        );
++    }
++
++    #[test]
++    fn psina_lease_revoke_before_delivery_fences_delayed_reservation() {
++        let f = Fixture::setup();
++        f.call("assignment.revoke", &f.base).unwrap();
++        f.call("assignment.revoke", &f.base).unwrap();
++        assert!(f.call("assignment.claim", &f.base).is_err());
++        assert_eq!(
++            f.db.query_row("SELECT generation FROM assignments", [], |r| r
++                .get::<_, i64>(0))
++                .unwrap(),
++            0
++        );
++    }
++
++    #[test]
++    fn psina_lease_lost_access_never_resurrects() {
++        for sql in [
++            "UPDATE sessions SET digest='rotated'",
++            "UPDATE members SET role='viewer'; UPDATE members SET role='owner'",
++            "DELETE FROM sessions",
++        ] {
++            let f = Fixture::setup();
++            let proposal = f.proposal(&f.base);
++            f.db.execute_batch(sql).unwrap();
++            assert!(f.call("task.propose", &proposal).is_err());
++            assert_eq!(
++                f.db.query_row("SELECT status FROM assignments", [], |r| r
++                    .get::<_, String>(0))
++                    .unwrap(),
++                "queued"
++            );
++        }
++    }
++}
+diff --git a/crates/potask-store/src/psina_lease.sql b/crates/potask-store/src/psina_lease.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..42ea9d9140241e79219e5bd394fd920d7758f809
+--- /dev/null
++++ b/crates/potask-store/src/psina_lease.sql
+@@ -0,0 +1,48 @@
++-- Grant generations and local assignment generations are independent counters.
++-- A grant is bound to an exact installation, task, team, executor and owner.
++CREATE TABLE psina_lease_grants (
++    grant_id TEXT PRIMARY KEY,
++    binding TEXT NOT NULL,
++    generation INTEGER NOT NULL CHECK(generation>0),
++    revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
++) STRICT;
++
++CREATE TABLE psina_leases (
++    request_id TEXT PRIMARY KEY,
++    decision_id TEXT NOT NULL UNIQUE,
++    grant_id TEXT NOT NULL REFERENCES psina_lease_grants(grant_id),
++    generation INTEGER NOT NULL,
++    project TEXT NOT NULL, task TEXT NOT NULL, assignment TEXT NOT NULL,
++    agent TEXT NOT NULL REFERENCES users(id),
++    local_generation INTEGER NOT NULL CHECK(local_generation>0),
++    lease_until TEXT NOT NULL,
++    revision INTEGER NOT NULL, evidence TEXT NOT NULL,
++    proposal_id TEXT UNIQUE REFERENCES proposals(id),
++    fingerprint TEXT,
++    FOREIGN KEY(project,task,assignment) REFERENCES assignments(project,task,id),
++    UNIQUE(assignment,local_generation),
++    CHECK((proposal_id IS NULL)=(fingerprint IS NULL))
++) STRICT;
++CREATE INDEX psina_lease_generation ON psina_leases(grant_id,generation);
++
++-- Changing login policy rotates the local credential. The old worker cannot
++-- keep its running assignment. DELETE already has release_agent_session.
++CREATE TRIGGER psina_rotate_assignment AFTER UPDATE OF digest ON sessions
++WHEN OLD.project IS NOT NULL AND NEW.digest<>OLD.digest
++BEGIN
++    UPDATE assignments SET status='queued',agent=NULL,lease_until=NULL
++    WHERE project=OLD.project AND agent=OLD.user_id AND status='running';
++END;
++
++-- Release only the generation that was actually reserved. A delayed revoke
++-- must not release a replacement worker's lease or erase a completed report.
++CREATE TRIGGER psina_release_assignment AFTER UPDATE ON psina_lease_grants
++WHEN NEW.revoked=1 OR NEW.generation>OLD.generation
++BEGIN
++    UPDATE assignments SET status='queued',agent=NULL,lease_until=NULL
++    WHERE assignments.status='running' AND EXISTS (
++        SELECT 1 FROM psina_leases l
++        WHERE l.grant_id=OLD.grant_id AND l.generation=OLD.generation
++          AND l.assignment=assignments.id AND l.local_generation=assignments.generation AND l.agent=assignments.agent
++    );
++END;
+diff --git a/crates/potask-store/src/psina_scope.rs b/crates/potask-store/src/psina_scope.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce2b56a6fab4febd8956ac62cf32fb5aeea76f7e
+--- /dev/null
++++ b/crates/potask-store/src/psina_scope.rs
+@@ -0,0 +1,444 @@
++//! Narrow PSina routes. The caller authenticates and starts one store transaction.
++//! Never reuse a full project board, task detail, search count or cached task here.
++use super::*;
++
++fn member(ctx: &Request, team: &str) -> Result<()> {
++    let a = &ctx.actor;
++    if ctx.db.is_autocommit() {
++        return Err(Error::internal());
++    }
++    if team.is_empty() || a.home.as_deref().is_some_and(|p| p != ctx.project) {
++        return Err(Error::missing());
++    }
++    // Agents have no independent membership. Bind the actual agent to its
++    // current owner and check the same local role used for authorization.
++    ctx.db.query_row(
++        "SELECT 1 FROM users u
++         JOIN members m ON m.user_id=coalesce(u.owner_id,u.id)
++         JOIN users h ON h.id=m.user_id AND h.active=1 AND h.owner_id IS NULL
++         JOIN projects p ON p.id=m.project
++         JOIN teams t ON t.project=m.project AND t.id=m.team_id
++         WHERE u.id=? AND u.active=1 AND u.owner_id IS ? AND m.role=? AND p.id=? AND t.id=? AND p.archived=0",
++        params![a.id, a.owner, a.role, ctx.project, team],
++        |_| Ok(()),
++    )?;
++    Ok(())
++}
++
++/// Internal task ID only, including for lease operations and receipt replays.
++pub(super) fn check_task(ctx: &Request, team: &str, task_id: &str) -> Result<()> {
++    member(ctx, team)?;
++    ctx.db.query_row(
++        "SELECT 1 FROM tasks WHERE project=? AND id=? AND archived=0
++         AND json_extract(fields,'$.team_id')=?",
++        params![ctx.project, task_id, team],
++        |_| Ok(()),
++    )?;
++    Ok(())
++}
++
++pub(super) fn execute(ctx: &Request, team: &str) -> Result<Value> {
++    let input = ctx.input;
++    if ctx.actor.owner.is_some() || !ctx.actor.allows(ctx.op) {
++        return Err(Error::forbidden());
++    }
++    if input["project_id"] != ctx.project || input["team_id"] != team {
++        return Err(Error::missing());
++    }
++    let allowed: &[&str] = match ctx.op {
++        "task.list" => &[],
++        "task.search" => &["q", "suggest"],
++        "task.get" => &["task_id"],
++        "attachment.get" => &["task_id", "attachment_id", "preview"],
++        "task.transition" => &[
++            "task_id",
++            "status",
++            "reason",
++            "expected_revision",
++            "idempotency_key",
++        ],
++        _ => return Err(Error::forbidden()),
++    };
++    for key in input.as_object().ok_or_else(Error::forbidden)?.keys() {
++        if !matches!(
++            key.as_str(),
++            "installation"
++                | "subject"
++                | "local_id"
++                | "expires_at_ms"
++                | "project_id"
++                | "team_id"
++                | "request_id"
++        ) && !allowed.contains(&key.as_str())
++        {
++            return Err(Error::forbidden());
++        }
++    }
++
++    if matches!(ctx.op, "task.list" | "task.search") {
++        member(ctx, team)?;
++        return list(ctx, team);
++    }
++    // Resolve the native key or historical alias once and authorize the
++    // resolved task before reading files, checking versions or looking up receipts.
++    let id = tasks::resolve(ctx, text(input, "task_id")?)?;
++    check_task(ctx, team, &id)?;
++    match ctx.op {
++        "task.get" => detail(ctx, &id),
++        "attachment.get" => {
++            if input.get("preview").is_some_and(|v| !v.is_boolean()) {
++                return Err(Error::invalid("Укажите признак превью."));
++            }
++            let attachment = text(input, "attachment_id")?;
++            let metadata: String = ctx.db.query_row(
++                "SELECT metadata FROM attachments WHERE project=? AND task=? AND id=?",
++                params![ctx.project, id, attachment],
++                |row| row.get(0),
++            )?;
++            files::download(
++                &ctx.store.root,
++                attachment,
++                &serde_json::from_str(&metadata)?,
++                input["preview"] == true,
++            )
++        }
++        "task.transition" => transition(ctx, team, &id),
++        _ => Err(Error::forbidden()),
++    }
++}
++
++fn list(ctx: &Request, team: &str) -> Result<Value> {
++    let input = ctx.input;
++    let q = if ctx.op == "task.search" {
++        let q = text(input, "q")?;
++        if q.len() > 1024 || input.get("suggest").is_some_and(|v| !v.is_boolean()) {
++            return Err(Error::invalid("Проверьте параметры поиска."));
++        }
++        q.to_lowercase()
++    } else {
++        String::new()
++    };
++    // Match literal Unicode substrings only inside the authorized projection.
++    // Avoid project-wide FTS ranks, board revisions, dependency flags and cursors.
++    let mut statement = ctx.db.prepare(
++        "SELECT id,key,status,revision,json_extract(fields,'$.title'),
++                json_extract(fields,'$.description')
++         FROM tasks WHERE project=? AND archived=0 AND json_extract(fields,'$.team_id')=?
++         ORDER BY number DESC",
++    )?;
++    let mut rows = statement.query(params![ctx.project, team])?;
++    let mut items = Vec::new();
++    while let Some(row) = rows.next()? {
++        let key = row.get::<_, String>(1)?;
++        let title = row.get::<_, String>(4)?;
++        if !q.is_empty()
++            && !key.to_lowercase().contains(&q)
++            && !title.to_lowercase().contains(&q)
++            && (input["suggest"] == true
++                || !row
++                    .get::<_, Option<String>>(5)?
++                    .is_some_and(|s| s.to_lowercase().contains(&q)))
++        {
++            continue;
++        }
++        items.push(json!({
++            "id":row.get::<_,String>(0)?, "key":key, "title":title,
++            "status":row.get::<_,String>(2)?, "revision":row.get::<_,i64>(3)?, "team_id":team
++        }));
++        if input["suggest"] == true && items.len() == 10 {
++            break;
++        }
++    }
++    Ok(json!({"count":items.len(),"items":items}))
++}
++
++fn detail(ctx: &Request, id: &str) -> Result<Value> {
++    let t = tasks::load(ctx, id)?;
++    let mut attachments = Vec::new();
++    let mut stmt = ctx
++        .db
++        .prepare("SELECT metadata FROM attachments WHERE project=? AND task=? ORDER BY rowid")?;
++    for raw in stmt.query_map([ctx.project, id], |row| row.get::<_, String>(0))? {
++        attachments.push(serde_json::from_str::<Value>(&raw?)?);
++    }
++    // Do not embed links, hidden children, mentions, parent IDs or block status.
++    Ok(json!({
++        "id":id,"key":t["key"],"title":t["title"],"description":t["description"],
++        "status":t["status"],"revision":t["revision"],"team_id":t["team_id"],
++        "assignee_id":t["assignee_id"],"attachments":attachments
++    }))
++}
++
++fn transition(ctx: &Request, team: &str, id: &str) -> Result<Value> {
++    let v = ctx.input;
++    if v.get("reason")
++        .is_some_and(|r| r.as_str().is_none_or(|s| s.len() > 4096))
++    {
++        return Err(Error::invalid("Проверьте причину перехода."));
++    }
++    // Keep only stable command fields in the native fingerprint. Reserved
++    // scope separates receipts from other teams and from standalone calls.
++    let command = json!({
++        "project_id":ctx.project, "task_id":id, "status":text(v,"status")?,
++        "expected_revision":v["expected_revision"].as_i64(),
++        "reason":v["reason"], "request_id":v["request_id"].as_str(),
++        "idempotency_key":text(v,"idempotency_key")?,
++        "psina_scope":[team, v["installation"], v["subject"]]
++    });
++    let result = Request {
++        input: &command,
++        actor: ctx.actor.clone(),
++        ..*ctx
++    }
++    .mutate()?;
++    if result["id"] != id || result["team_id"] != team {
++        return Err(Error::missing());
++    }
++    Ok(json!({"id":id,"key":result["key"],"team_id":team,
++        "status":result["status"],"revision":result["revision"]}))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    struct Lab {
++        db: Connection,
++        store: Store,
++        _tmp: tempfile::TempDir,
++    }
++
++    impl Lab {
++        fn new() -> Result<Self> {
++            let tmp = tempfile::tempdir()?;
++            Store::init(tmp.path(), "setup")?;
++            let store = Store::open(tmp.path())?;
++            let db = connect(tmp.path(), false)?;
++            db.execute_batch(
++                r#"INSERT INTO users(id,username,lookup,active) VALUES ('u','Person','person',1);
++                   INSERT INTO users(id,username,lookup,owner_id) VALUES ('a','Bot','agent:a','u');
++                   UPDATE psina_state SET installation='lab',mode='pilot' WHERE id=1;
++                   INSERT INTO psina_links(user_id,installation,subject) VALUES ('u','lab','person');
++                   INSERT INTO psina_pilot(user_id) VALUES ('u');
++                   INSERT INTO projects(id,key,name) VALUES ('p','PP','Main'),('q','QQ','Private');
++                   INSERT INTO teams(id,project,name) VALUES
++                     ('blue','p','Blue'), ('red','p','Red'), ('away','q','Away');
++                   INSERT INTO members(project,user_id,role,team_id) VALUES ('p','u','member','blue');
++                   INSERT INTO tasks(id,project,key,number,kind,status,revision,archived,fields) VALUES
++                     ('own','p','PP-1',1,'task','todo',1,0,
++                       '{"title":"Рисунок","description":"кувшин","team_id":"blue","assignee_id":"u"}'),
++                     ('other','p','PP-2',2,'task','todo',1,0,'{"title":"Секрет","team_id":"red"}'),
++                     ('empty','p','PP-3',3,'task','todo',1,0,'{"title":"Секрет"}'),
++                     ('old','p','PP-4',4,'task','todo',1,1,'{"title":"Секрет","team_id":"blue"}'),
++                     ('private','q','QQ-1',1,'task','todo',1,0,'{"title":"Секрет","team_id":"away"}');
++                   UPDATE tasks SET parent='own' WHERE id='other';
++                   INSERT INTO links VALUES ('edge','p','other','own','blocks');
++                   INSERT INTO import_aliases VALUES ('p','OLD-1','own'),('p','OLD-2','other');
++                   INSERT INTO comments VALUES ('comment','p','own','u','PP-2','earlier',1);
++                   INSERT INTO assignments(id,project,task,created_by,goal,designated,created_at,deadline,status)
++                     VALUES ('work','p','own','u','goal','a','earlier',100,'queued');"#,
++            )?;
++            Ok(Self {
++                db,
++                store,
++                _tmp: tmp,
++            })
++        }
++
++        fn request(&self, op: &str, mut input: Value) -> Result<Value> {
++            input["installation"] = json!("lab");
++            input["local_id"] = json!("u");
++            input["subject"] = json!("person");
++            input["project_id"] = json!("p");
++            input["team_id"] = json!("blue");
++            input["request_id"] = json!(uid());
++            if input.get("expires_at_ms").is_none() {
++                input["expires_at_ms"] = json!(Utc::now().timestamp_millis() + 4000);
++            }
++            self.store.psina(op, input)
++        }
++
++        fn attach(&self, task: &str) -> Result<String> {
++            let id = uid();
++            let meta = files::upload(&self.store.root, &id, "file", "YWJj", 32)?;
++            self.db.execute(
++                "INSERT INTO attachments VALUES (?,'p',?,3,?)",
++                params![id, task, meta.to_string()],
++            )?;
++            Ok(id)
++        }
++    }
++
++    fn actor() -> account::Actor {
++        account::Actor {
++            id: "u".into(),
++            username: "Person".into(),
++            owner: None,
++            admin: false,
++            role: "member".into(),
++            archived: false,
++            home: None,
++            scopes: vec![],
++        }
++    }
++
++    fn hidden(value: Result<Value>) {
++        let error = value.unwrap_err();
++        assert_eq!(error.code, "not_found");
++        assert_eq!(error.message, Error::missing().message);
++        assert!(error.current_revision.is_none());
++    }
++
++    #[test]
++    fn scoped_results_aliases_search_and_files() -> Result<()> {
++        let lab = Lab::new()?;
++        let own = lab.attach("own")?;
++        let other = lab.attach("other")?;
++        let list = lab.request("task.list", json!({}))?;
++        assert_eq!(list["count"], 1);
++        assert_eq!(list["items"][0]["id"], "own");
++        let card = lab.request("task.get", json!({"task_id":"old-1"}))?;
++        assert_eq!(card["assignee_id"], "u");
++        assert_eq!(card["attachments"][0]["id"], own);
++        for key in ["links", "children", "blocked", "parent_id", "comments"] {
++            assert!(card.get(key).is_none());
++        }
++        for id in ["other", "PP-2", "OLD-2", "QQ-1", "empty", "old", "missing"] {
++            hidden(lab.request("task.get", json!({"task_id":id})));
++        }
++        for suggest in [true, false] {
++            for (query, count) in [("рисУН", 1), ("секрет", 0), ("PP-2", 0), ("%", 0)] {
++                let found = lab.request("task.search", json!({"q":query,"suggest":suggest}))?;
++                assert_eq!(found["count"], count);
++                assert_eq!(found["items"].as_array().unwrap().len(), count);
++            }
++        }
++        let file = lab.request(
++            "attachment.get",
++            json!({"task_id":"PP-1","attachment_id":own}),
++        )?;
++        assert_eq!(file["content_base64"], "YWJj");
++        for id in ["own", "other"] {
++            for preview in [true, false] {
++                hidden(lab.request(
++                    "attachment.get",
++                    json!({"task_id":id,"attachment_id":other,"preview":preview}),
++                ));
++            }
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn authorize_before_receipt_and_never_grant_extra_operations() -> Result<()> {
++        let lab = Lab::new()?;
++        let own = lab.attach("own")?;
++        let mut input = json!({"task_id":"PP-1","status":"in_progress","expected_revision":1,
++            "idempotency_key":uid()});
++        let first = lab.request("task.transition", input.clone())?;
++        assert_eq!(first["revision"], 2);
++        assert_eq!(first["status"], "in_progress");
++        input["expires_at_ms"] = json!(0);
++        assert_eq!(
++            lab.request("task.transition", input.clone())
++                .unwrap_err()
++                .code,
++            "unauthenticated"
++        );
++        input.as_object_mut().unwrap().remove("expires_at_ms");
++        assert_eq!(first, lab.request("task.transition", input.clone())?);
++        let mut changed = input.clone();
++        changed["status"] = json!("done");
++        assert_eq!(
++            lab.request("task.transition", changed).unwrap_err().code,
++            "idempotency_conflict"
++        );
++        let mut foreign = input.clone();
++        foreign["task_id"] = json!("OLD-2");
++        foreign["expected_revision"] = json!(9000);
++        hidden(lab.request("task.transition", foreign));
++        for op in ["member.add", "task.update", "board.get", "assignment.claim"] {
++            assert_eq!(lab.request(op, json!({})).unwrap_err().code, "forbidden");
++        }
++        let mut extra = input.clone();
++        extra["role"] = json!("owner");
++        assert_eq!(
++            lab.request("task.transition", extra).unwrap_err().code,
++            "forbidden"
++        );
++        let unchanged: bool = lab.db.query_row(
++            "SELECT (SELECT count(*) FROM audit WHERE actor='u' AND action='task.transition' AND task='own')=1
++             AND EXISTS (SELECT 1 FROM tasks WHERE id='own' AND json_extract(fields,'$.assignee_id')='u')
++             AND EXISTS (SELECT 1 FROM assignments WHERE id='work' AND created_by='u' AND designated='a')
++             AND EXISTS (SELECT 1 FROM comments WHERE id='comment' AND author='u')", [], |r|r.get(0))?;
++        assert!(unchanged);
++        lab.db
++            .execute("UPDATE members SET role='viewer' WHERE user_id='u'", [])?;
++        assert_eq!(
++            lab.request("task.transition", input.clone())
++                .unwrap_err()
++                .code,
++            "forbidden"
++        );
++        lab.db.execute(
++            "UPDATE members SET role='member',team_id='red' WHERE user_id='u'",
++            [],
++        )?;
++        hidden(lab.request("task.transition", input.clone()));
++        hidden(lab.request("task.list", json!({})));
++        lab.db
++            .execute("UPDATE members SET team_id='blue' WHERE user_id='u'", [])?;
++        lab.db.execute("UPDATE tasks SET fields=json_set(fields,'$.team_id','red'),revision=revision+1 WHERE id='own'",[])?;
++        hidden(lab.request("task.transition", input));
++        hidden(lab.request(
++            "attachment.get",
++            json!({"task_id":"own","attachment_id":own}),
++        ));
++        assert_eq!(
++            lab.request("task.search", json!({"q":"рисунок","suggest":true}))?["count"],
++            0
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn lease_uses_current_owner_and_internal_id_only() -> Result<()> {
++        let lab = Lab::new()?;
++        let input = json!({"project_id":"p","team_id":"blue"});
++        let tx = lab.db.unchecked_transaction()?;
++        let mut ctx = Request {
++            db: &tx,
++            store: &lab.store,
++            actor: actor(),
++            project: "p",
++            op: "task.list",
++            input: &input,
++        };
++        ctx.actor.id = "a".into();
++        ctx.actor.owner = Some("u".into());
++        ctx.actor.home = Some("p".into());
++        ctx.actor.scopes.push("task.list".into());
++        check_task(&ctx, "blue", "own")?;
++        assert_eq!(execute(&ctx, "blue").unwrap_err().code, "forbidden");
++        for (team, id) in [
++            ("red", "other"),
++            ("blue", "other"),
++            ("blue", "OLD-1"),
++            ("away", "private"),
++        ] {
++            assert_eq!(check_task(&ctx, team, id).unwrap_err().code, "not_found");
++        }
++        tx.execute("UPDATE users SET active=0 WHERE id='u'", [])?;
++        assert_eq!(
++            check_task(&ctx, "blue", "own").unwrap_err().code,
++            "not_found"
++        );
++        tx.execute("UPDATE users SET active=1 WHERE id='u'", [])?;
++        tx.execute("DELETE FROM members WHERE user_id='u'", [])?;
++        assert_eq!(
++            check_task(&ctx, "blue", "own").unwrap_err().code,
++            "not_found"
++        );
++        Ok(())
++    }
++}
+diff --git a/crates/potask-store/tests/quality.rs b/crates/potask-store/tests/quality.rs
+index 8b9f281e8961b04a183af32ec3fdc4480bbd973a..27986d4ec440cb50186126ec74f25531a24ac944 100644
+--- a/crates/potask-store/tests/quality.rs
++++ b/crates/potask-store/tests/quality.rs
+@@ -298,7 +298,15 @@ fn changing_profile_retires_selection_and_v4_verdict_keeps_unknown_method() {
+         .call(&qa, "qa.verdict", Site::verdict(&original, "passed"))
+         .unwrap();
+     let db = s.connection();
+-    let drop_v6 = "ALTER TABLE connections DROP COLUMN permalink;
++    let drop_v6 = "DROP VIEW psina_owners; DROP VIEW psina_policy;
++                   DROP TRIGGER psina_rotate_assignment;
++                   DROP TRIGGER psina_release_assignment;
++                   DROP TRIGGER psina_agent_active;
++                   DROP TABLE psina_leases; DROP TABLE psina_lease_grants;
++                   DROP TABLE psina_pilot; DROP TABLE psina_logins;
++                   DROP TABLE psina_links; DROP TABLE psina_state;
++                   ALTER TABLE users DROP COLUMN active;
++                   ALTER TABLE connections DROP COLUMN permalink;
+                    DROP TABLE qa_reports; DROP TABLE release_approvals;";
+     db.execute_batch(&format!("{drop_v6} PRAGMA user_version=5;"))
+         .unwrap();
+diff --git a/crates/potask-store/tests/upgrade.rs b/crates/potask-store/tests/upgrade.rs
+index 8ebd7ac7cce5bfb307d47f3297ddeefec3f6a3a0..309c6352c895ba46696adcc11d33fed1bf254b85 100644
+--- a/crates/potask-store/tests/upgrade.rs
++++ b/crates/potask-store/tests/upgrade.rs
+@@ -13,7 +13,7 @@ fn legacy() -> (TempDir, Connection) {
+     let dir = tempfile::tempdir().unwrap();
+     let db = Connection::open(dir.path().join("potask.db")).unwrap();
+     db.execute_batch(include_str!("../src/v1.sql")).unwrap();
+-    db.execute_batch("INSERT INTO users (id,username,lookup,admin) VALUES ('alice','Alice','alice',1);
++    db.execute_batch("INSERT INTO users (id,username,lookup,admin,password_hash) VALUES ('alice','Alice','alice',1,'fixture');
+         INSERT INTO projects(id,key,name,next_num) VALUES ('p','SEA','Sea',2);
+         INSERT INTO members(project,user_id,role) VALUES('p','alice','owner');
+         INSERT INTO tasks(id,project,key,number,kind,status,revision,archived,fields)
+diff --git a/scripts/package.mjs b/scripts/package.mjs
+index 02b1ef146637660bf236661489bf9eb470503ffe..fcf62dc6bb94ffa272842cc59f497ad14bb0334c 100644
+--- a/scripts/package.mjs
++++ b/scripts/package.mjs
+@@ -353,7 +353,7 @@ function collect() {
+     version,
+     os: windows ? 'windows' : 'linux',
+     arch: 'x86_64',
+-    schema: 6,
++    schema: 7,
+     min_schema: 1,
+     binary: { name: binary, sha256: hashes[binary] },
+     files: hashes,
+diff --git a/tests/update.mjs b/tests/update.mjs
+index c9cee343784405e83db065126aaf8ee8d457f4fa..7b3cda86d5d4e9d210b40dce80b005a6f664573d 100644
+--- a/tests/update.mjs
++++ b/tests/update.mjs
+@@ -18,6 +18,15 @@ const yes=q=>({plan:q.plan,approval:q.sha256})
+ function legacySchema(data,version){
+   const db=new DatabaseSync(data)
+   try{
++    // Remove the v7 views and triggers before restoring the v6 users layout.
++    for (const kind of ['trigger','view','table']) {
++      const entries=db.prepare("SELECT name FROM sqlite_schema WHERE type=? AND name GLOB 'psina_*' ORDER BY rowid DESC").all(kind)
++      for (const {name} of entries) {
++        assert.match(name,/^psina_[a-z0-9_]+$/)
++        db.exec('DROP '+kind+' '+name)
++      }
++    }
++    db.exec('ALTER TABLE users DROP COLUMN active')
+     db.exec('ALTER TABLE connections DROP COLUMN permalink')
+     const scripts=['reports','release']
+     if(version===3)scripts.push('checks','extensions','imports')
+@@ -35,7 +44,7 @@ function updater(installed){
+   if(!process.argv[2]){
+     copyFileSync(resolve('target/debug',name),candidate)
+     const version=execFileSync(candidate,['--version'],{encoding:'utf8'}).trim().split(' ')[1]
+-    writeFileSync(manifest,JSON.stringify({version,format:1,arch:'x86_64',os:win?'windows':'linux',schema:6,min_schema:1,
++    writeFileSync(manifest,JSON.stringify({version,format:1,arch:'x86_64',os:win?'windows':'linux',schema:7,min_schema:1,
+       binary:{name,sha256:hash(candidate)},files:{[name]:hash(candidate)}}))
+   }
+   const command=(action,body,fail)=>{
+@@ -93,7 +102,7 @@ await withProject(async ({base,owner},installed)=>{
+   const updated=command('apply',yes(next))
+   assert.equal(updated.status,'updated')
+   assert.equal(hash(installed),hash(candidate))
+-  assert.equal(check(),6)
++  assert.equal(check(),7)
+   assert.equal(hash(join(updated.backup,name)),prior)
+   assert.equal(command('apply',yes(next)).status,'unchanged')
+   assert.equal(command('plan',input).status,'unchanged')
+@@ -116,10 +125,10 @@ await withProject(async ({base,owner},installed)=>{
+   assert.equal(check(),3)
+   const retry=command('plan',input)
+   assert.equal(command('apply',yes(retry)).status,'updated')
+-  assert.equal(check(),6)
++  assert.equal(check(),7)
+   await startServer()
+   assert.equal((await get(base+'/tasks/'+task.id,owner)).title,task.title)
+-  console.log('Update: verified binary, schema 3 to 6, rollback, interrupted switch recovery, retry and retained session OK')
++  console.log('Update: verified binary, schema 3 to 7, rollback, interrupted switch recovery, retry and retained session OK')
+ },current)
+
+ // A12. Regular CI reconstructs schema 5 in a stopped test database. The
+@@ -195,7 +204,7 @@ await withProject(async ({base,owner,p},installed)=>{
+   assert.equal(updated.status,'updated')
+   assert.equal(hash(join(updated.backup,name)),before)
+   assert.equal(command('apply',yes(upgrade)).status,'unchanged')
+-  assert.equal(schema(),6)
++  assert.equal(schema(),7)
+   assert.equal(hash(installed),hash(candidate))
+   if(previous)assert.equal(hash(previous),before)
+   assert.equal(versionOf(),execFileSync(candidate,['--version'],{encoding:'utf8'}).trim())
+@@ -232,7 +241,7 @@ await withProject(async ({base,owner,p},installed)=>{
+   await verifyR4()
+   assert.equal((await get(path(pending)+'/qa/assist',qa)).report_count,1)
+   assert.equal(row(await state()).approval.id,decision.id)
+-  console.log('A12 synthetic Tide:',previous?'RC2 binary':'schema 5 fixture','to schema 6, r4 verdict, open cycle, CI replay and separate approval after restart OK')
++  console.log('A12 synthetic Tide:',previous?'RC2 binary':'schema 5 fixture','to schema 7, r4 verdict, open cycle, CI replay and separate approval after restart OK')
+
+   // Deliver a new snapshot while the tracker is stopped. Change ordering
+   // on the next delivery to force a new cursor, with the old r4 arriving last.
