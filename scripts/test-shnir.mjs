@@ -10,7 +10,7 @@ import {cli,embed,history,inspect,marker,seed,sha} from './shnir-lab.mjs';
 const installation='shnir-tide',project='tide';
 const targets=scopes(project),[summary,operator,raw]=targets;
 const evidence={revision:'cdb3ba18bc77a2ae24522a9b2268b4616ff817ed',
-  commit:process.env.GITHUB_SHA,tree:'5a33e7a09d814050523474c4468c61615fc4af92',
+  commit:process.env.GITHUB_SHA,tree:'f8fe56591d64d9cbd1ab1f1ef05c58d0485dc898',
   patch:sha(readFileSync('adapters/shnir/store.patch')),os:process.platform,node:process.version};
 const record=(task,result)=>{
   evidence[task]=result;
@@ -140,6 +140,11 @@ await withProduct(async({lab,db,owner,artists,connect})=>{
     await denied(adapter.identify(f.reader));
     const site=await connect({installation,kind:'shnir',local_id:'artist',local_project:project,
       targets,adapter,prove:()=>adapter.identify(f.operator),inventory:{authorship:['artist']}});
+    await site.setMode('pilot');
+    await denied(cookie(f.opSession));
+    await denied(local(f.operator,'who'));
+    await denied(local(f.agent,'who'));
+    assert.equal((await cookie(f.otherSession)).actor,'north-reader');
     await site.setMode('managed');
     await denied(cookie(f.opSession));
     await denied(local(f.operator,'who'));
@@ -147,6 +152,8 @@ await withProduct(async({lab,db,owner,artists,connect})=>{
     await denied(local(f.ingest,'session'));
     await denied(local(f.publisher,'session'));
     const login=async()=>adapter.signIn(site,await site.login());
+    await denied(login());
+    await denied(adapter.signIn(site,await site.login(artists.b)));
     await site.grant(summary);
     const first=await login();
     checkSummary(await first.run('summary'),f);
@@ -163,7 +170,8 @@ await withProduct(async({lab,db,owner,artists,connect})=>{
     const sender=await rotate('sender','ingest');
     await denied(local(f.ingest,'who'));
     checkSummary(await first.run('summary'),f);
-    assert.ok(inspect(root,"SELECT expires FROM keys WHERE role IN ('ingest','publisher')").every(k=>k.expires===f.expires));
+    const deadlines=inspect(root,"SELECT expires FROM keys WHERE role IN ('ingest','publisher')");
+    assert.ok(deadlines.length===3 && deadlines.every(k=>k.expires===f.expires));
     await site.revoke(summary);
     await denied(first.run('summary'));
     record('T131',{schema:[4,5],legacy:f.legacy,product:api.sha256,history:f.before,

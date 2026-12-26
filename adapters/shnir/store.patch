@@ -1,5 +1,5 @@
 diff --git a/crates/shnir-ops/src/lib.rs b/crates/shnir-ops/src/lib.rs
-index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..61ea9a3ef4d4569e21e6e58e27e766a2021fafe7 100644
+index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..cfb4cd685a90bec4df3c7169d2a7e879aa8cb566 100644
 --- a/crates/shnir-ops/src/lib.rs
 +++ b/crates/shnir-ops/src/lib.rs
 @@ -15,6 +15,7 @@ pub mod ingest;
@@ -10,7 +10,7 @@ index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..61ea9a3ef4d4569e21e6e58e27e766a2
  pub mod read;
  mod releases;
  mod storage;
-@@ -80,6 +81,20 @@ impl App {
+@@ -80,6 +81,22 @@ impl App {
          if r.get::<bool, _>("revoked") || exp != 0 && exp <= now() {
              return Err(UNAUTH);
          }
@@ -18,11 +18,13 @@ index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..61ea9a3ef4d4569e21e6e58e27e766a2
 +            && scalar::<_, bool>(
 +                "SELECT EXISTS(SELECT 1 FROM psina_retired WHERE digest=?) OR EXISTS(
 +                 SELECT 1 FROM psina_links WHERE project=? AND
-+                 (mode='managed' OR (mode='pilot' AND actor=?)))",
++                 (mode='managed' OR (mode='pilot' AND (actor=? OR (?='agent' AND actor=?)))))",
 +            )
 +            .bind(r.get::<&str, _>("digest"))
 +            .bind(r.get::<&str, _>("project"))
 +            .bind(r.get::<&str, _>("actor"))
++            .bind(r.get::<&str, _>("role"))
++            .bind(r.get::<&str, _>("owner"))
 +            .fetch_one(self.db())
 +            .await?
 +        {
@@ -33,10 +35,10 @@ index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..61ea9a3ef4d4569e21e6e58e27e766a2
              propose: r.get("propose"),
 diff --git a/crates/shnir-ops/src/psina.rs b/crates/shnir-ops/src/psina.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..20f3f9575e6b6da68369cdb37f3f351645328cd0
+index 0000000000000000000000000000000000000000..0083a73213095379a2812bdc668141533b150ef1
 --- /dev/null
 +++ b/crates/shnir-ops/src/psina.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,203 @@
 +//! Private server-side API for the mutually authenticated PSina adapter.
 +//! Never expose these commands through the native bearer/session endpoints.
 +use super::*;
@@ -105,8 +107,9 @@ index 0000000000000000000000000000000000000000..20f3f9575e6b6da68369cdb37f3f3516
 +                // Invalidate Native and PSina sessions on both sides of the boundary.
 +                q("INSERT OR IGNORE INTO psina_retired SELECT digest FROM keys
 +                    WHERE project=? AND role NOT IN ('ingest','publisher','admin')
-+                    AND (actor=? OR ?='managed' OR ?='managed')")
++                    AND (actor=? OR (role='agent' AND owner=?) OR ?='managed' OR ?='managed')")
 +                .bind(p)
++                .bind(actor)
 +                .bind(actor)
 +                .bind(next)
 +                .bind(mode)

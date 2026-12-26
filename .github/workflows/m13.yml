@@ -51,7 +51,7 @@ jobs:
           git -C product apply --index ../adapters/shnir/store.patch
           tree=$(git -C product write-tree)
           echo "Shnir tree $tree"
-          test "$tree" = 5a33e7a09d814050523474c4468c61615fc4af92
+          test "$tree" = f8fe56591d64d9cbd1ab1f1ef05c58d0485dc898
           mkdir -p {legacy,product}/crates/shnir-ops/examples
           cat adapters/shnir/{driver.rs,legacy.inc} > legacy/crates/shnir-ops/examples/shnir_lab.rs
           cat adapters/shnir/{driver.rs,managed.inc} > product/crates/shnir-ops/examples/shnir_lab.rs
