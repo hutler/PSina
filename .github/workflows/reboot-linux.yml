@@ -1,7 +1,5 @@
 name: PSina offline Ubuntu guest reboot
 on:
-  push:
-    branches: ['a09/**']
   workflow_dispatch:
 
 permissions:

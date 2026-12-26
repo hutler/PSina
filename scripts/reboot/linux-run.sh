@@ -40,13 +40,28 @@ else
 fi
 echo "Offline Ubuntu guest using $engine"
 # QEMU keeps the same disk over the guest reset. No network backend, host
-# filesystem sharing, console logs, QMP, guest agent or host reboot commands.
+# filesystem sharing, QMP, guest agent or host reboot commands.
 rc=0
 timeout --kill-after=30s 38m qemu-system-x86_64 \
   -machine pc "${accel[@]}" -m 4096 -smp 2 -nic none \
-  -display none -monitor none -serial null -device virtio-rng-pci \
+  -display none -monitor none -serial file:"$vm/boot.log" -device virtio-rng-pci \
   -smbios type=1,serial=PSina-A09-QEMU \
   -drive file="$vm/guest.qcow2",if=virtio,format=qcow2 \
   -drive file="$vm/report.raw",if=virtio,format=raw \
-  -drive file="$vm/seed.iso",media=cdrom,format=raw,readonly=on || rc=$?
+  -drive file="$vm/seed.iso",media=cdrom,format=raw,readonly=on &
+guest=$!
+# Classify early failures without emitting any raw console or service output.
+for ((i=0; i<90; i++)); do
+  [[ $(stat -c %b "$vm/report.raw") == 0 ]] || break
+  kill -0 "$guest" 2>/dev/null || break
+  if [[ $engine == kvm && $i -ge 35 ]] || grep -aq 'cloud-init.*finished at' "$vm/boot.log" 2>/dev/null; then
+    for event in 'Linux version' 'cloud-init' 'NoCloud' 'login:' 'Kernel panic' 'FAILED' 'emergency mode' 'PSina-A09'; do
+      if grep -aiq "$event" "$vm/boot.log"; then echo "Boot milestone: $event"; fi
+    done
+    kill "$guest" 2>/dev/null || true
+    break
+  fi
+  sleep 5
+done
+wait "$guest" || rc=$?
 node scripts/reboot/linux-report.mjs "$vm" "$medium" "$engine" "$rc" "$RUNNER_TEMP/a09-linux-report.json"
