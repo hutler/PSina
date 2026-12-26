@@ -144,13 +144,33 @@ async function run({db,base,ca,client,command,bootstrap,key}) {
     await live(main,a,replacement.sid);
     await live(second,b,other.sid);
 
-    stage='global exit';
+    stage='global exit during delayed directory response';
+    // Hold a real, authorized response until the user signs out. A late
+    // reply must neither prevent logout nor restore the old navigation.
+    await main.addInitScript(origin=>{
+      if(location.origin!==origin)return;
+      const request=window.fetch.bind(window);
+      const held=Promise.withResolvers();
+      window.fetch=async (...args)=>{
+        const reply=await request(...args);
+        if(reply.url===origin+'/api/v1/whoami'){
+          window.directoryStatus=reply.status;
+          window.releaseDirectory=held.resolve;
+          await held.promise;
+        }
+        return reply;
+      };
+    },base);
     await main.goto(base+'/account');
     await main.locator('#account').waitFor();
+    await main.waitForFunction(()=>window.directoryStatus===200);
+    assert.equal(await main.locator('main').getAttribute('aria-busy'),null);
     main.once('dialog',d=>d.accept());
     const before=Date.now();
     await main.locator('#logout-all').click();
     await main.locator('#guest').waitFor();
+    await main.evaluate(()=>window.releaseDirectory());
+    stage='global exit, propagation and delayed menu';
     await main.locator('#status').waitFor();
     const text=await main.locator('#status').innerText();
     assert(text.includes(a.url) && text.includes(b.url));
@@ -159,6 +179,7 @@ async function run({db,base,ca,client,command,bootstrap,key}) {
     await waitFor(()=>notices.some(x=>x.sid===replacement.sid) && notices.some(x=>x.sid===other.sid));
     await waitFor(async()=> (await db.migrator.query('SELECT count(*)::int AS n FROM psina.logout_queue WHERE ack_at IS NOT NULL')).rows[0].n===3);
     const elapsed=Date.now()-before;
+    assert.equal(await main.locator('#menu button').count(),0);
     assert.equal((await main.goto(a.url+'/')).status(),401);
     assert.equal((await second.goto(b.url+'/')).status(),401);
     const clients=status();

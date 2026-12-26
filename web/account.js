@@ -433,7 +433,8 @@ async function sessions() {
     }
     devices.append(item);
   }
-  await portal.mount(state);
+  // Session controls must work even when the optional directory is slow.
+  void portal.mount(state);
   if (byId('status').hidden) byId('identity').focus();
 }
 

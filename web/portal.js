@@ -185,7 +185,9 @@ const portal = (() => {
     message(join(state === 'pending' ? 'Принято в обработку. Обновите список для проверки результата.' : text,id));
   }
 
+  let generation = 0;
   function reset() {
+    generation++;
     me = null;
     retries.clear();
     root().hidden = byId('menu').hidden = true;
@@ -195,8 +197,14 @@ const portal = (() => {
   async function mount(state) {
     reset();
     byId('avatar').textContent = Array.from(state.login)[0].toLocaleUpperCase();
-    try { me = await get('whoami'); }
+    const current = generation;
+    try {
+      const identity = await get('whoami');
+      if (current !== generation) return;
+      me = identity;
+    }
     catch {
+      if (current !== generation) return;
       message('Разделы кабинета недоступны. Обновите сеансы для повторной загрузки.',true);
       return;
     }
