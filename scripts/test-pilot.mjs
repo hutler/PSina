@@ -18,9 +18,9 @@ const stamps=site=>{
   const {sequence,generation,mode}=site.client.state();
   return {sequence,generation,mode};
 };
-async function denied(probe) {
+async function denied(probe,expected) {
   const started=performance.now();
-  await assert.rejects(probe);
+  await assert.rejects(probe,expected);
   const elapsed=Math.ceil(performance.now()-started);
   assert.ok(elapsed<=5000,'Access check exceeded five seconds');
   return elapsed;
@@ -49,7 +49,9 @@ async function prepare({db,owner,artists},server) {
       assert.equal(matrix.rights.length,0);
       assert.equal(matrix.requests.length,0);
     }
-    assert.deepEqual(await compare(1),snapshot);
+    const observed=await compare(1);
+    assert.deepEqual(observed,snapshot);
+    return observed.after;
   }
   await isolation();
   return {snapshot,isolation};
@@ -80,12 +82,9 @@ async function pilot(ctx,server,{snapshot,isolation},store) {
       {object_type:'team',object_id:f.team,operation:'team.tasks'},
       {object_type:'task',object_id:f.task.id,operation:'task.propose'}]});
   const checks=async(online=true,user)=>{
-    await checkControl();
-    await checkNorth(user);
-    await isolation(online);
+    return {control:await checkControl(),north:await checkNorth(user),lode:await isolation(online)};
   };
-  checkSnapshot();
-  await checks();
+  const linked={...await checks(),potask:checkSnapshot()};
   await lode.setMode('pilot');
   await potask.setMode('pilot');
   await assert.rejects(server.login());
@@ -140,7 +139,7 @@ async function pilot(ctx,server,{snapshot,isolation},store) {
     await access(owner,'revoke',{id:request.id,expected:request.version});
     return request.id;
   };
-  const agent=await investigate({lab,artist,lode,potask,server,f,call:api.bridge,job,row,
+  const {evidence:agent,retryRevoked}=await investigate({lab,artist,lode,potask,server,f,call:api.bridge,job,row,
     withdraw:revokeTask,restore:async()=>{await potask.sync();await potask.grant();}});
   const before=await verify(artist,true);
   await lab.shutdown();
@@ -150,9 +149,10 @@ async function pilot(ctx,server,{snapshot,isolation},store) {
   await lode.sync();
   await potask.sync();
   const current=await verify(artist,true);
+  const idle=await pt.signIn(potask,await potask.login());
   const prior=stamps(potask);
   potask.stopAdapter();
-  const adapterMs=await denied(()=>task(current.user));
+  const adapterMs=await denied(()=>task(current.user),{code:'denied'});
   await assert.rejects(potask.sync());
   assert.equal((await read(current.session)).revision,2);
   const revoked=[];
@@ -163,23 +163,26 @@ async function pilot(ctx,server,{snapshot,isolation},store) {
   }
   const restored=await potask.startAdapter();
   const recoveryMs=Math.ceil(performance.now()-started);
-  assert.ok(restored.sequence>prior.sequence && restored.generation>=prior.generation);
+  assert.ok(restored.sequence>prior.sequence && restored.generation>prior.generation);
   assert.equal(restored.assignments.length,0);
   await assert.rejects(task(current.user));
   await assert.rejects(pt.signIn(potask,await potask.login()));
   assert.equal((await read(current.session)).revision,2);
   const recovered=stamps(potask);
   await potask.setMode('standalone');
-  await assert.rejects(task(current.user));
+  await assert.rejects(task(current.user),{code:'denied'});
+  await assert.rejects(task(idle),{code:'denied'});
+  await retryRevoked();
   const who=token=>api.local(token,'whoami',{project_id:f.project});
   await assert.rejects(who(f.token));
   assert.equal((await who(await login())).user_id,f.owner);
   assert.equal(stamps(lode).mode,'pilot');
   assert.equal((await read(current.session)).revision,2);
-  await checks();
-  checkSnapshot({workflow:true});
+  const after={...await checks(),potask:checkSnapshot({workflow:true})};
+  assert.deepEqual(after,linked);
   const rollback={outageMs:{lode:outage[0],potask:outage[1]},adapterMs,recoveryMs,revoked,prior,recovered,
-    final:stamps(potask),lode:stamps(lode),legacyDenied:true,emergencyLogin:true,
+    final:stamps(potask),lode:stamps(lode),legacyDenied:true,emergencyLogin:true,linked,after,
+    revokedAgentDenied:true,idleSessionDenied:true,
     unchanged:['lodeHistory','potaskHistory','control','north']};
   console.log(JSON.stringify({T124:rollback}));
   return {versions,subject,links:[lode.link_id,potask.link_id],batches,employment,agent,rollback};

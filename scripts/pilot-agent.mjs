@@ -126,6 +126,7 @@ export async function investigate({lab,artist,lode,potask,server,f,call,job,row,
     return {proof:signer.sign({...payload,action:'reserve'}),
       continuation:signer.sign({...payload,action:'continue'})};
   }
+  let retryRevoked;
   async function run(assignment_id,negative) {
     assert.equal(job(assignment_id).status,'queued');
     // Consent pins an exact digest ahead of time. Only the matching bytes from
@@ -200,8 +201,12 @@ export async function investigate({lab,artist,lode,potask,server,f,call,job,row,
       assert.equal(reports.length,1);
       assert.equal(reports[0].outcome,'cancelled');
       if(withdraw) await restore();
-      await assert.rejects(writer.run(input),{code:'denied'});
-      assert.ok(!submitted);
+      retryRevoked=async()=>{
+        await assert.rejects(writer.run(input),{code:'denied'});
+        assert.ok(!submitted);
+        assert.equal(row('SELECT count(*) n FROM proposals WHERE assignment=?',assignment_id).n,0);
+      };
+      await retryRevoked();
     } else {
       receipt=await writer.run(input);
       assert.ok(submitted && receipt.status==='pending');
@@ -233,5 +238,5 @@ export async function investigate({lab,artist,lode,potask,server,f,call,job,row,
   assert.equal(comments(),before);
   const evidence={owner:artist.id,executor_id,positive,negative};
   console.log(JSON.stringify({T123:evidence}));
-  return evidence;
+  return {evidence,retryRevoked};
 }
