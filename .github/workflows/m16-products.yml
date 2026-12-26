@@ -1,0 +1,121 @@
+name: PSina release ecosystem
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      candidate:
+        required: true
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  ecosystem:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      LODE_BUILD_VERSION: 0.5.4+psina.740450a4
+      LODE_BIN: mine/lode/target/debug
+      POTASK_OLD: potask-old
+      POTASK_NEW: potask
+      SHNIR_OLD: shnir-old
+      SHNIR_NEW: shnir
+      ECOSYSTEM_OS: ${{ inputs.os }}
+      ECOSYSTEM_CANDIDATE: ${{ inputs.candidate }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: ./.github/actions/candidate
+        with:
+          candidate: ${{ inputs.candidate }}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Lode
+          ref: 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
+          path: mine
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/POTaskUHA
+          ref: 1722ef2a9f364280ceec6e40b30970c8818248b3
+          path: potask
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/UmpaLumpaCDCI
+          ref: 5732bbbcee61186d7b856f95466e7db84c2f7585
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Shnir
+          ref: cdb3ba18bc77a2ae24522a9b2268b4616ff817ed
+          path: shnir
+          persist-credentials: false
+      - name: Verify the same product trees as A10–A14
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          test "$(git -C mine rev-parse HEAD)" = 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
+          test "$(git -C potask rev-parse HEAD)" = 1722ef2a9f364280ceec6e40b30970c8818248b3
+          test "$(git -C product rev-parse HEAD)" = 5732bbbcee61186d7b856f95466e7db84c2f7585
+          test "$(git -C shnir rev-parse HEAD)" = cdb3ba18bc77a2ae24522a9b2268b4616ff817ed
+          git -C potask worktree add --detach ../potask-old HEAD
+          git -C shnir worktree add --detach ../shnir-old HEAD
+          git -C mine apply --index ../adapters/lode/core.patch
+          git -C potask apply --index ../adapters/potask/store.patch
+          git -C product apply --index --whitespace=error ../adapters/smelter/server.patch
+          git -C shnir apply --index ../adapters/shnir/store.patch
+          tree=$(git -C mine write-tree)
+          test "$(git -C mine rev-parse "$tree:lode")" = 740450a44f384478424ce4ad87475101508f4b8a
+          test "$(git -C potask write-tree)" = 6a339467a290911f501bf043ccd26e9c640393ad
+          test "$(git -C product write-tree)" = e86512e82d12fab744220dcfb9a205fd54f79ca6
+          test "$(git -C shnir write-tree)" = f8fe56591d64d9cbd1ab1f1ef05c58d0485dc898
+      - name: Hash test-only inputs for the linked QA package and Shnir import
+        run: |
+          mkdir -p potask-old/crates/potask-store/examples
+          cp adapters/potask/legacy.rs potask-old/crates/potask-store/examples/
+          mkdir -p {shnir-old,shnir}/crates/shnir-ops/examples
+          cat adapters/shnir/{driver.rs,legacy.inc} > shnir-old/crates/shnir-ops/examples/shnir_lab.rs
+          cat adapters/shnir/{driver.rs,managed.inc} > shnir/crates/shnir-ops/examples/shnir_lab.rs
+          node scripts/ecosystem-fixtures.mjs
+      - name: Build lab certificates and product binaries against locked dependencies
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --quiet --example lab-cert
+          cargo build --manifest-path potask-old/Cargo.toml --locked --quiet -p potask-store --example legacy
+          cargo build --manifest-path potask/Cargo.toml --locked --quiet -p potask-store --example psina
+          cargo build --manifest-path shnir-old/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
+          cargo build --manifest-path shnir/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
+          (cd mine/lode && cargo build --locked --quiet --bin lode --bin loded)
+          npm --prefix product/web ci --no-audit --no-fund
+          npm --prefix product/web run build
+          cargo build --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter
+          cargo test --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter --no-run
+          node scripts/rc/assert.mjs
+      - name: Exercise one PSina session across four real stores
+        run: |
+          node scripts/test-ecosystem.mjs
+          node scripts/rc/assert.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Ecosystem-${{ inputs.os }}
+          path: |
+            ${{ runner.temp }}/ecosystem.json
+            ${{ runner.temp }}/ecosystem-fixtures.json
+          if-no-files-found: error

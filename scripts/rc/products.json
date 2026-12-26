@@ -1,0 +1,8 @@
+{
+  "products": [
+    {"product":"lode","version":"0.5.4","repository":"hutler/Lode","revision":"4beae06d2e43b2ebb720d4470fdaa0d449f22c64","tree":"740450a44f384478424ce4ad87475101508f4b8a","scope":"lode","desk":"fc3657d3c5212a61cb584aa8bfc0786981dfe5ea","unreal":"4b2a92007492f603f3080cbd5e8bd4b4c2290692","adapter":"adapters/lode"},
+    {"product":"potaskuha","version":"1.0.0-rc.3","repository":"hutler/POTaskUHA","revision":"1722ef2a9f364280ceec6e40b30970c8818248b3","tree":"6a339467a290911f501bf043ccd26e9c640393ad","adapter":"adapters/potask"},
+    {"product":"shnir","version":"1.0.0-rc.1","repository":"hutler/Shnir","revision":"cdb3ba18bc77a2ae24522a9b2268b4616ff817ed","tree":"f8fe56591d64d9cbd1ab1f1ef05c58d0485dc898","adapter":"adapters/shnir"},
+    {"product":"smelter","version":"1.2.2","repository":"hutler/UmpaLumpaCDCI","revision":"5732bbbcee61186d7b856f95466e7db84c2f7585","tree":"e86512e82d12fab744220dcfb9a205fd54f79ca6","adapter":"adapters/smelter"}
+  ]
+}

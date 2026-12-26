@@ -1,0 +1,141 @@
+name: PSina 1.0 release candidate
+on:
+  push:
+    branches: ['m16/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  prepare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo fetch --locked
+          node --test tests/bundle/*.test.mjs
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: release
+        with:
+          key: rc-v1-${{ runner.os }}-${{ hashFiles('Cargo.*','src/**','web/**','migrations/**','build.rs') }}
+          path: target/release/psina${{ runner.os == 'Windows' && '.exe' || '' }}
+      - if: steps.release.outputs.cache-hit != 'true'
+        run: cargo build --frozen --release --quiet --bin psina
+      - if: steps.release.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{ steps.release.outputs.cache-primary-key }}
+          path: target/release/psina${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Inventory the release binary, adapters and offline runtime
+        run: |
+          node scripts/bundle/build.mjs "$RUNNER_TEMP/unsigned" --candidate
+          cd "$RUNNER_TEMP/unsigned"
+          tar -czf unsigned.tar.gz --exclude=delivery/postgres delivery
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-${{ matrix.os }}
+          path: ${{ runner.temp }}/unsigned/unsigned.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  sign:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: unsigned-*
+          path: ${{ runner.temp }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Recompute both inventories and sign in isolation
+        run: node scripts/rc/seal.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RC-trust
+          path: ${{ runner.temp }}/trusted
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RC-ubuntu-24.04
+          path: ${{ runner.temp }}/unsigned-ubuntu-24.04/candidate.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RC-windows-2022
+          path: ${{ runner.temp }}/unsigned-windows-2022/candidate.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+  verify:
+    needs: sign
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: ./.github/actions/candidate
+        with:
+          candidate: RC-${{ matrix.os }}
+      - name: Test independent verification, runtime imports and tamper rejection
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/rc"
+          key=$(node -p "require('./trusted/index.json').keySha256")
+          hash=$(node -p "require('./trusted/index.json').packages['${{ matrix.os }}'].manifestSha256")
+          node delivery/scripts/ax/preflight.mjs "$RUNNER_TEMP/rc/delivery" "$RUNNER_TEMP/rc/trusted" "$key" "$hash" | tee preflight.json
+          cd delivery
+          bin/node${{ runner.os == 'Windows' && '.exe' || '' }} --input-type=module -e "await import('./scripts/operations/recovery.mjs');await import('./examples/oidc/client.mjs')"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Preflight-${{ matrix.os }}
+          path: ${{ runner.temp }}/rc/preflight.json
+          if-no-files-found: error
+  ecosystem:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    uses: ./.github/workflows/m16-products.yml
+    with:
+      os: ${{ matrix.os }}
+      candidate: RC-${{ matrix.os }}

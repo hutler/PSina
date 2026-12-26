@@ -6,10 +6,11 @@ import {join} from 'node:path';
 import {available,digest,next,root,validate} from '../../scripts/install/plan.mjs';
 
 test('closed desired state rejects unsafe paths, ports, addresses, downgrade and extra fields',()=>{
-  const desired={root,bundle:join(root,'fake'),tls:root,version:'0.9.0',serverName:'localhost',
+  const desired={root,bundle:join(root,'fake'),tls:root,version:'1.0.0-rc.1',serverName:'localhost',
     host:'127.0.0.1',port:18443,dbPort:15432};
   for(const [values,reason] of [[{root:root+'-old'},'invalid_config'],[{port:15432},'invalid_ports'],
     [{dbPort:0},'invalid_ports'],[{host:'0.0.0.0'},'invalid_address'],[{serverName:'a/b'},'invalid_server_name'],
+    [{integration:{}},'invalid_integration'],[{integration:{adapterPort:18443,adapterCA:'x'}},'invalid_ports'],
     [{version:'0.8.0'},'invalid_config'],[{secret:'unexpected'},'invalid_config']]){
     assert.throws(()=>validate({...desired,...values}),new RegExp(reason));
   }

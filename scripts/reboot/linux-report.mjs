@@ -13,7 +13,7 @@ try {
 if(/^[a-z0-9_-]{1,100}$/.test(guest?.failure??''))throw Error('guest_'+guest.failure);
 const manifest=createHash('sha256').update(readFileSync(join(medium,'delivery','manifest.json'))).digest('hex');
 const imageSha256=readFileSync(join(vm,'image.sha256'),'ascii').slice(0,64);
-const required={phase:'after-boot',os:'linux',version:'0.9.0',manifest,bootTested:true,
+const required={phase:'after-boot',os:'linux',version:'1.0.0-rc.1',manifest,bootTested:true,
   bootSource:'boot_id',bootChanged:true,app:'running',db:'running',isolated:true,
   automatic:true,live:true,ready:true,signIns:2,sameOwner:true,sameKid:true,
   sameCluster:true,sameLedger:true,sameSnapshot:true};

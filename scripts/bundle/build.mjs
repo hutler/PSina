@@ -1,4 +1,4 @@
-// Lab packaging only. The installer/verifier require neither Cargo nor npm.
+// By default build a lab bundle. A candidate is signed separately in a clean job. The installer/verifier require neither Cargo nor npm.
 // Use a private, quiescent workspace prepared by the locked build.
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const platform = process.platform === 'win32' ? 'windows-x64' : 'linux-x64';
 const exe = process.platform === 'win32' ? '.exe' : '';
-const version = '0.9.0';
+const version = '1.0.0-rc.1';
+const candidate = process.argv[3] === '--candidate';
 const postgres = '18.7';
 const packageName = '@embedded-postgres/' + platform;
 const vendor = join(root, 'node_modules', packageName);
@@ -130,9 +131,44 @@ function copyPostgres(delivery) {
       wrapperLicense: pin.license }, aliases };
 }
 
+function extras(delivery) {
+  const put = name => copy(join(root,name),join(delivery,name));
+  const tree = (name,allow) => walk(join(root,name),(path,relative)=>{
+    if (allow(relative)) copy(path,join(delivery,name,relative));
+  });
+  const commit=run('git','rev-parse','HEAD');
+  requireBuild(/^[a-f0-9]{40}$/.test(commit) && commit===process.env.GITHUB_SHA &&
+    run('git','diff','--name-only','HEAD')==='','dirty_source');
+  tree('docs',n=>n.endsWith('.md') && n!=='INSTALL.md');
+  tree('examples',n=>n.endsWith('.mjs'));
+  tree('adapters',n=>/\.(patch|mjs)$|\/LICENSE-/.test(n) && !n.endsWith('svn-test.patch'));
+  tree('scripts/operations',n=>n.endsWith('.mjs') && n!=='rehearsal.mjs');
+  tree('scripts/ax',n=>n.endsWith('.mjs'));
+  for(const name of ['package-lock.json','Cargo.lock','LICENSE','README.md'])put(name);
+  const items=json(join(root,'scripts','rc','products.json'));
+  write(join(delivery,'products.json'),JSON.stringify({...items,commit,contract:1},null,2)+'\n');
+  const npm=[];
+  for(const [name,pkg] of Object.entries(json(join(root,'package-lock.json')).packages)){
+    if(!name || pkg.dev || pkg.optional)continue;
+    requireBuild(/^node_modules\/[a-z0-9-]+$/.test(name) && pkg.integrity &&
+      json(join(root,name,'package.json')).version===pkg.version,'invalid_npm_component');
+    tree(name,n=>!n.split('/').some(part=>part.startsWith('.') || ['test','tests','node_modules'].includes(part)) &&
+      !n.endsWith('.map') && lstatSync(join(root,name,n)).size>0);
+    npm.push({name:name.slice(13),version:pkg.version,license:pkg.license,integrity:pkg.integrity});
+  }
+  const node=join(delivery,'bin','node'+exe);
+  copy(process.execPath,node);
+  const license=[join(dirname(process.execPath),'LICENSE'),join(dirname(process.execPath),'..','LICENSE')]
+    .find(existsSync);
+  requireBuild(license,'node_license_required');
+  copy(license,join(delivery,'licenses','Node.txt'));
+  return {commit,run:process.env.GITHUB_RUN_ID,npm,
+    node:{version:process.version,sha256:sha256(readFileSync(node))},products:items.products};
+}
+
 function populate(delivery, trusted) {
   for (const name of ['psina', 'psina-server']) {
-    copy(join(root, 'target', 'debug', 'psina' + exe), join(delivery, 'bin', name + exe));
+    copy(join(root, 'target', candidate ? 'release' : 'debug', 'psina' + exe), join(delivery, 'bin', name + exe));
   }
   for (const name of ['account.html', 'account.css', 'account.js', 'portal.css', 'portal.js']) {
     copy(join(root, 'web', name), join(delivery, 'web', name === 'account.html' ? 'index.html' : name));
@@ -150,16 +186,18 @@ function populate(delivery, trusted) {
   const database = copyPostgres(delivery);
   write(join(delivery, 'licenses', 'PostgreSQL.txt'), postgresCopyright);
   const notices = [
-    'LAB ONLY — not cleared for distribution. Native dependency notices are incomplete.',
+    candidate ? 'RELEASE CANDIDATE. Native dependency notices require review before distribution.' :
+      'LAB ONLY — not cleared for distribution. Native dependency notices are incomplete.',
     'The wrapper license below is not a license for the embedded native libraries.',
     packageName + ' ' + database.archive.version, read(join(vendor, 'LICENSE.md')),
   ];
   const rust = rustInventory(delivery, notices);
   write(join(delivery, 'licenses', 'THIRD-PARTY.txt'), notices.join('\n\n') + '\n');
+  const rc = candidate ? extras(delivery) : null;
   const files = inventory(delivery);
   const sbom = {
-    format: 'psina-lab-sbom-v1', platform, version, publicationApproved: false,
-    psina: { name: 'PSina', version, profile: 'debug', license: 'MIT', source: 'local workspace',
+    format: candidate ? 'psina-rc-sbom-v1' : 'psina-lab-sbom-v1', ...rc, platform, version, publicationApproved: false,
+    psina: { name: 'PSina', version, profile: candidate?'release':'debug', license: 'MIT', source: rc?.commit??'local workspace',
       cargoLockSha256: sha256(readFileSync(join(root, 'Cargo.lock'))),
       npmLockSha256: sha256(readFileSync(join(root, 'package-lock.json'))) },
     database, rust, nativeLibraries: files.filter(f => /^postgres\/.*\.(dll|so(\.\d+)*)$/i.test(f.path))
@@ -168,7 +206,7 @@ function populate(delivery, trusted) {
       'All payload file hashes except this SBOM and its signed envelope.',
       'PostgreSQL package provenance does not identify native dependencies individually.',
       'Native library licenses, precise versions, static and system dependencies require review.',
-      'Operator-provided Node.js 24+ and the operating system are not included.',
+      candidate?'The operating system and product servers are external.':'Operator-provided Node.js 24+ and the operating system are not included.',
     ], files,
   };
   write(join(delivery, 'sbom.json'), JSON.stringify(sbom, null, 2) + '\n');
@@ -176,7 +214,7 @@ function populate(delivery, trusted) {
 }
 
 function build() {
-  requireBuild(process.argv.length === 3 && isAbsolute(process.argv[2]), 'absolute_output_required');
+  requireBuild(process.argv.length === (candidate?4:3) && isAbsolute(process.argv[2]), 'absolute_output_required');
   requireBuild(process.arch === 'x64' && ['win32', 'linux'].includes(process.platform) &&
     Number(process.versions.node.split('.')[0]) >= 24, 'unsupported_platform');
   const output = resolve(process.argv[2]);
@@ -191,6 +229,10 @@ function build() {
   const counts = populate(delivery, trusted);
   const bytes = Buffer.from(JSON.stringify({ format: 'psina-bundle-v1', platform, version,
     files: inventory(delivery) }));
+  if(candidate){
+    write(join(delivery,'manifest.json'),bytes);
+    return {platform,version,...counts,manifestSha256:sha256(bytes),unsigned:true};
+  }
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const key = publicKey.export({ type: 'spki', format: 'der' });
   const trust = join(trusted, 'release.spki.der');

@@ -21,7 +21,7 @@ try {guest=JSON.parse(report.slice('A09 report '.length))}
 catch {throw Error('malformed_guest_report')}
 const manifest=createHash('sha256').update(readFileSync(join(stage,'delivery','manifest.json'))).digest('hex');
 const imageSha256=readFileSync(join(vm,'windows.sha256'),'ascii').trim();
-const required={phase:'after-boot',os:'win32',version:'0.9.0',manifest,bootTested:true,
+const required={phase:'after-boot',os:'win32',version:'1.0.0-rc.1',manifest,bootTested:true,
   bootSource:'LastBootUpTimeUTC',bootChanged:true,app:'running',db:'running',isolated:true,
   automatic:true,live:true,ready:true,signIns:2,sameOwner:true,sameKid:true,
   sameCluster:true,sameLedger:true,sameSnapshot:true};

@@ -83,7 +83,7 @@ async function serve(call) {
     if(method==='initialize' && !phase){
       phase=1;
       return success({protocolVersion,capabilities:{tools:{listChanged:false}},
-        serverInfo:{name:'psina-agent',version:'0.9.0'}});
+        serverInfo:{name:'psina-agent',version:'1.0.0-rc.1'}});
     }
     if(phase!==2)return error(-32600,'Not initialized');
     if(method==='tools/list')return success({tools});

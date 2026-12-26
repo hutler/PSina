@@ -18,7 +18,7 @@ if(publicKey.asymmetricKeyType!=='ed25519' ||
     !verify(null,readFileSync(manifest),publicKey,readFileSync(join(delivery,'manifest.sig'))))
   throw Error('invalid_manifest_signature');
 const inventory=JSON.parse(readFileSync(manifest));
-if(inventory.platform!=='windows-x64' || inventory.version!=='0.9.0' ||
+if(inventory.platform!=='windows-x64' || inventory.version!=='1.0.0-rc.1' ||
   existsSync(join(delivery,'postgres')))throw Error('wrong_transfer');
 // The original manifest covers all these files; the Windows verifier runs again in the guest.
 for(const folder of ['bin','lib','share']){

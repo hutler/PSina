@@ -65,7 +65,16 @@ function prepare(c,proof) {
   const config=(file,data)=>ensure(file,Buffer.from(JSON.stringify(data)));
   config(join(admin,'local.json'),database(join(db,'initpw')));
   config(join(admin,'db.json'),database(join(admin,'migrator')));
-  config(join(app,'server.json'),{listen:c.host+':'+c.port,server_name:c.serverName,
+  const integration={};
+  if(c.integration){
+    integration.adapter_listen=c.host+':'+c.integration.adapterPort;
+    integration.adapter_ca_file=join(app,'adapter-ca.pem');
+    integration.external_dir=join(app,'external');
+    ensure(integration.adapter_ca_file,readFileSync(c.integration.adapterCA));
+    if(!existsSync(integration.external_dir))directory(integration.external_dir);
+    local(integration.external_dir,true);
+  }
+  config(join(app,'server.json'),{...integration,listen:c.host+':'+c.port,server_name:c.serverName,
     certificate_file:join(app,'cert.pem'),private_key_file:join(app,'key.pem'),ca_file:join(app,'ca.pem'),
     factor_key_file:factors,oidc_key_dir:join(app,'signing'),database:database(join(app,'runtime'))});
 }
@@ -97,7 +106,9 @@ async function apply(file,goal,approval,pause) {
   check(/^[a-f0-9]{64}$/.test(approval),'approval_required');
   const initial=await plan(file,goal,platform);
   check(initial.report.planId===approval,'stale_plan');
-  check(!pause || (pause==='--through-cluster' && initial.report.steps.includes('init')),'invalid_pause');
+  check(!pause || (pause==='--through-cluster' && initial.report.steps.includes('init')) ||
+    (pause==='--through-database' && initial.report.steps.includes('start-db') &&
+      initial.report.steps.includes('configure')),'invalid_pause');
   const {c,report,last,binding}=initial;
   confirmed=c.phase;
   if(!report.steps.length) {
@@ -109,7 +120,7 @@ async function apply(file,goal,approval,pause) {
   save(lock,JSON.stringify({pid:process.pid,planId:approval}));
   try{
     check((await plan(file,goal,platform)).report.planId===approval,'stale_plan');
-    const state=last??{binding,generation:0,history:[]};
+    const state=last??{binding,integration:!!c.integration,generation:0,history:[]};
     for(const step of report.steps){
       let phase;
       if(step==='claim'){
@@ -140,7 +151,7 @@ async function apply(file,goal,approval,pause) {
       checkpoint(state,step,approval);
       confirmed=phase;
       process.stderr.write(JSON.stringify({step,confirmed})+'\n');
-      if(pause && phase==='cluster')return {changed:true,phase,paused:true};
+      if(pause==='--through-'+phase)return {changed:true,phase,paused:true};
     }
     const current=await status(c);
     if(goal==='remove')check(current.services.app==='absent'&&current.services.db==='absent','remove_failed');

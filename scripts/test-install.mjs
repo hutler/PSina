@@ -17,7 +17,7 @@ const toolkit=join(medium,'trusted','install');
 const {root,windows,sha,snapshot:installedSnapshot,health}=await import(pathToFileURL(join(toolkit,'plan.mjs')));
 const {platform}=await import(pathToFileURL(join(toolkit,windows?'windows.mjs':'linux.mjs')));
 const file=join(medium,'node.json'),bundle=join(medium,'delivery'),tls=join(medium,'tls');
-const c={version:'0.9.0',root,bundle,tls,host:'127.0.0.1',serverName:'127.0.0.1',port:18443,dbPort:15432};
+const c={version:'1.0.0-rc.1',root,bundle,tls,host:'127.0.0.1',serverName:'127.0.0.1',port:18443,dbPort:15432};
 const save=()=>writeFileSync(file,JSON.stringify(c),{mode:0o600});
 const check=(condition,code)=>{if(!condition)throw Error(code)};
 const info=data=>console.log(JSON.stringify({A09:process.platform,...data}));
@@ -170,6 +170,9 @@ async function afterBoot(){
 async function test(){
   check(!existsSync(root),'nonempty_runner');
   mkdirSync(join(medium,'evidence'));
+  if(existsSync(join(tls,'adapter-ca.pem'))){
+    c.integration={adapterCA:join(tls,'adapter-ca.pem'),adapterPort:18444};
+  }
   const manifest=join(bundle,'manifest.json'),sig=join(bundle,'manifest.sig');
   const bad=join(bundle,'web','index.html');
   save();
@@ -211,7 +214,14 @@ async function test(){
   check(resumed.phase==='cluster' && !resumed.steps.includes('init'),'second_cluster');
   step('apply','install',first.planId,null,'stale_plan');
   info({interrupted:'cluster',resume:resumed.steps});
-  const installed=apply('install',resumed.planId);
+  const database=step('apply','install',resumed.planId,'--through-database');
+  check(database.paused && database.phase==='database' && !existsSync(join(root,'app','signing')),'database_checkpoint');
+  const installed=apply('install',plan().planId);
+  if(c.integration){
+    const conf=JSON.parse(readFileSync(join(root,'app','server.json')));
+    check(conf.adapter_listen===c.host+':18444' && existsSync(conf.external_dir) &&
+      hash(conf.adapter_ca_file)===hash(c.integration.adapterCA),'integration_config');
+  }
   check(installed.live && installed.ready && installed.services.automatic && before===cluster(),'install_failed');
   const identities=proof();
   check(identities.isolated && identities.automatic,'privileges');

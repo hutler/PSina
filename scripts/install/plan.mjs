@@ -1,5 +1,5 @@
 // Trusted copy only. No package imports and no writes on this path.
-import {createHash} from 'node:crypto';
+import {createHash,X509Certificate} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {accessSync,constants,existsSync,lstatSync,readFileSync,realpathSync,statfsSync} from 'node:fs';
 import {createServer,isIPv4} from 'node:net';
@@ -58,10 +58,21 @@ export function verify(base,version) {
   return {...proof,keySha256:sha(readFileSync(key))};
 }
 export function validate(c) {
-  check(c && Object.keys(c).sort().join(',')==='bundle,dbPort,host,port,root,serverName,tls,version'
-    && c.root===root && c.version==='0.9.0','invalid_config');
+  check(c && Object.keys(c).filter(k=>k!=='integration').sort().join(',')==='bundle,dbPort,host,port,root,serverName,tls,version'
+    && c.root===root && c.version==='1.0.0-rc.1','invalid_config');
   check([c.port,c.dbPort].every(v=>Number.isSafeInteger(v)&&v>=1024&&v<=65535)
     && c.port!==c.dbPort,'invalid_ports');
+  if(Object.hasOwn(c,'integration')){
+    const i=c.integration;
+    check(i && Object.keys(i).sort().join(',')==='adapterCA,adapterPort','invalid_integration');
+    check(Number.isSafeInteger(i.adapterPort) && i.adapterPort>=1024 && i.adapterPort<=65535 &&
+      ![c.port,c.dbPort].includes(i.adapterPort),'invalid_ports');
+    check(local(i.adapterCA).size<=1048576 && outside(i.adapterCA,root) &&
+      outside(i.adapterCA,c.bundle),'invalid_adapter_ca');
+    const pem=readFileSync(i.adapterCA,'utf8');
+    check(/^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(pem) &&
+      new X509Certificate(pem).ca,'invalid_adapter_ca');
+  }
   check(typeof c.host==='string' && isIPv4(c.host) &&
     Object.values(networkInterfaces()).flat().some(x=>x.address===c.host),'invalid_address');
   check(typeof c.serverName==='string' && c.serverName.length<=253 &&
@@ -105,6 +116,7 @@ export async function health(c,kind) {
 export function snapshot(c) {
   const names=['admin/local.json','admin/db.json','admin/migrator','db/initpw','app/server.json',
     'app/runtime','app/factors','app/ca.pem','app/cert.pem','app/key.pem'];
+  if(c.integration)names.push('app/adapter-ca.pem');
   if(c.kid)names.push('app/signing/'+c.kid+'.pk8');
   return digest(names.map(name=>{
     const path=join(root,name);
@@ -148,6 +160,7 @@ export async function plan(file,goal,platform) {
     if(!windows && path===c.keyPath)check(stat.uid===0 && !(stat.mode&0o077),'secret_permissions');
   }
   const identity={machine:machine(),...proof,settings,certificate:sha(readFileSync(cert)),ca:sha(readFileSync(ca))};
+  if(c.integration)identity.adapterCA=sha(readFileSync(c.integration.adapterCA));
   const binding=digest(identity);
   check(!last || last.binding===binding,'installation_mismatch');
   if(last && c.phase!=='claimed'){
@@ -169,7 +182,10 @@ export async function plan(file,goal,platform) {
   const required=(c.owned && c.phase!=='claimed'?0n:total)+268435456n;
   if(!['remove','status'].includes(goal))check(fs.bavail*fs.bsize>=required,'insufficient_space');
   if(goal==='install'){
-    if(services.app!=='running')await available(c.host,c.port);
+    if(services.app!=='running'){
+      await available(c.host,c.port);
+      if(c.integration)await available(c.host,c.integration.adapterPort);
+    }
     if(services.db!=='running')await available('127.0.0.1',c.dbPort);
   }
   const steps=next(c.phase,goal,services);
