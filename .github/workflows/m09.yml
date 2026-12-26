@@ -60,7 +60,6 @@ jobs:
           Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination $node
           icacls.exe "$dir\tls\key.pem" /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'
           if ($LASTEXITCODE) {throw 'cannot protect input'}
-          icacls.exe 'C:\Program Files'
           $programs=@($node,"$dir\delivery\bin\psina-server.exe")
           $programs+=@('bin\psina-server.exe','bin\psina.exe','postgres\bin\initdb.exe','postgres\bin\pg_ctl.exe','postgres\bin\postgres.exe') |
             ForEach-Object {Join-Path 'C:\Program Files\PSina\payload' $_}

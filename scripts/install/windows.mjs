@@ -25,9 +25,13 @@ function check(ok,code) {
 function shell(mode,...options) {
   const cmd = spawnSync(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
     ['-NoLogo','-NoProfile','-NonInteractive','-File',ps,'-Mode',mode,...options],
-    {windowsHide:true,encoding:'utf8',timeout:145000});
+    {windowsHide:true,encoding:'utf8',timeout:145000,
+      // Do not load PowerShell Core modules from a calling pwsh session.
+      env:{SystemRoot:'C:\\Windows',WINDIR:'C:\\Windows',SystemDrive:'C:',Path:'C:\\Windows\\System32',
+        TEMP:process.env.TEMP,TMP:process.env.TMP,USERPROFILE:process.env.USERPROFILE,
+        PSModulePath:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules'}});
   const message = (cmd.stderr || '').trim();
-  if (cmd.status !== 0 && /^[a-z_]{3,48}$/.test(message)) throw new Error(message);
+  if (cmd.status !== 0 && /^[a-z0-9_]{3,112}$/.test(message)) throw new Error(message);
   check(cmd.status === 0,'windows_platform_failed');
   try { return JSON.parse(cmd.stdout); }
   catch { throw new Error('windows_response_invalid'); }
@@ -184,7 +188,7 @@ function dispatch(action,c) {
 export function platform(action,c) {
   try { return dispatch(action,c); }
   catch (error) {
-    if (/^[a-z_]{3,48}$/.test(error?.message ?? '')) throw error;
+    if (/^[a-z0-9_]{3,112}$/.test(error?.message ?? '')) throw error;
     throw new Error('windows_filesystem_failed');
   }
 }

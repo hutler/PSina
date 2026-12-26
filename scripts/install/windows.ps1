@@ -44,9 +44,13 @@ function Set-PsinaAccess([string]$Path,[string]$Sid,[string]$Rights) {
 
 function Assert-PsinaAccess([string]$Path,[string]$Reader,[switch]$CanWrite,[switch]$Parent,[switch]$Source) {
     Assert-PsinaPath $Path
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = if ([IO.Directory]::Exists($Path)) {
+        [IO.Directory]::GetAccessControl($Path)
+    } else {
+        [IO.File]::GetAccessControl($Path)
+    }
     $allowed = $admins
-    if ($Source -or $Parent) { $allowed += $operator.User.Value }
+    if ($Source) { $allowed += $operator.User.Value }
     if ($Parent) { $allowed += $trustedInstaller }
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin ($allowed + @($operator.User.Value,$Reader))) { throw 'owner' }
@@ -208,6 +212,12 @@ try {
             default { 'query' }
         }
         if ($failure -ne 'secret_permissions') { $failure += "_$reason" }
+    }
+    # Only emit a static error class and source line. Never include a path or command text.
+    if ($failure -notin @('administrator_required','secret_permissions')) {
+        $line = $_.InvocationInfo.ScriptLineNumber
+        $kind = $_.Exception.GetType().Name.ToLowerInvariant()
+        $failure += "_${line}_$kind"
     }
     [Console]::Error.WriteLine($failure)
     exit 1

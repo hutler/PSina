@@ -166,7 +166,7 @@ async function main() {
 try {console.log(JSON.stringify(await main()))}
 catch(e) {
   const reason=e.code==='EEXIST'?'busy_or_conflict':e.code==='EACCES'?'permission_denied':
-    /^[a-z_]{3,64}$/.test(e.message)?e.message:'installation_failed';
+    /^[a-z0-9_]{3,112}$/.test(e.message)?e.message:'installation_failed';
   console.error(JSON.stringify({reason,confirmed,recovery:'inspect_state_and_replan'}));
   process.exitCode=1;
 }

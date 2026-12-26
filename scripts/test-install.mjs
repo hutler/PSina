@@ -169,7 +169,7 @@ async function test(){
   info(evidence);
 }
 try{await test()}catch(e){
-  const code=/^[a-z_]+$/.test(e.message)?e.message:e.code||'test_failed';
+  const code=/^[a-z0-9_]+$/.test(e.message)?e.message:e.code||'test_failed';
   info({failure:code,at:e.stack?.match(/test-install.mjs:(\d+)/)?.[1]});
   process.exitCode=1;
 }
