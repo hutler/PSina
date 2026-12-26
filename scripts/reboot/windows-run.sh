@@ -66,6 +66,8 @@ else
 fi
 echo "Isolated Windows Server Core guest using $engine"
 serial=$(cat "$vm/serial")
+uuid=$(cat "$vm/uuid")
+[[ $uuid =~ ^[0-9a-f-]{36}$ ]]
 [[ $serial =~ ^A09-[a-f0-9]{24}$ ]]
 # One disk and two read-only CDs, using the inbox IDE driver. The DVD boots
 # only once. The same QEMU process stays alive across Setup and A09 resets.
@@ -73,7 +75,7 @@ rc=0
 timeout --kill-after=30s "$limit" qemu-system-x86_64 \
   -machine pc "${accel[@]}" -m 4096 -smp 2,sockets=1,cores=2 \
   -nic none -monitor unix:"$vm/console",server=on,wait=off -display none -serial file:"$vm/evidence.serial" \
-  -smbios type=1,manufacturer=PSina,product=A09-QEMU,serial="$serial" \
+  -uuid "$uuid" -smbios type=1,manufacturer=PSina,product=A09-QEMU,serial="$serial" \
   -rtc base=localtime -boot order=c,once=d \
   -drive file="$vm/os.qcow2",if=ide,index=0,format=qcow2,discard=unmap \
   -drive file="$vm/windows.iso",if=ide,index=2,media=cdrom,format=raw,readonly=on \
@@ -84,7 +86,7 @@ previous=none
 while kill -0 "$pid" 2>/dev/null; do
   sleep 15
   kill -0 "$pid" 2>/dev/null || break
-  state=$(grep -aoE '^A09 (specialize|setupcomplete|prepare|schedule|observe|before-boot|runtime-installed|awaiting-reboot|after-boot|report|failed)' "$vm/evidence.serial" | tail -1 || true)
+  state=$(grep -aoE '^A09 (specialize|setupcomplete|launching|prepare|schedule|observe|before-boot|runtime-installed|awaiting-reboot|after-boot|report|failed)' "$vm/evidence.serial" | tail -1 || true)
   state=${state:-setup}
   elapsed=$((SECONDS-start))
   if [[ $state != "$previous" || $((elapsed/15%8)) == 0 ]]; then

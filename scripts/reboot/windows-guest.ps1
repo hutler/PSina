@@ -3,34 +3,41 @@ param([ValidateSet('Prepare','Schedule','Observe')][string]$Mode = 'Observe')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $expected = '@@SERIAL@@'
-$machine = Get-CimInstance Win32_ComputerSystemProduct
-if ($expected -cnotmatch '^A09-[a-f0-9]{24}$' -or
-    $machine.Vendor -cne 'PSina' -or $machine.Name -cne 'A09-QEMU' -or
-    $machine.IdentifyingNumber -cne $expected -or
-    ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem -or
-    $env:SystemRoot -ine 'C:\Windows' -or ![Environment]::Is64BitProcess) {
-    throw 'not_the_disposable_guest'
-}
+$uuid = '@@UUID@@'
+if ($expected -cnotmatch '^A09-[a-f0-9]{24}$' -or $uuid -cnotmatch '^[a-f0-9-]{36}$') { throw 'unrendered' }
 $stage = 'C:\Stage'
 $task = 'PSina-A09'
 function Send-Record([string]$Message) {
-    $serial = [IO.Ports.SerialPort]::new('COM1',115200)
+    if ($Message -match '[\r\n]' -or $Message.Length -gt 4200) {throw 'invalid_record'}
+    # Redirect bytes to COM1 as data, without interpreting a guest report as a command.
+    $file = "C:\Windows\Temp\a09-$([guid]::NewGuid()).txt"
     try {
-        $serial.WriteTimeout = 5000
-        $serial.Open()
-        $serial.WriteLine("A09 $Message")
-        $serial.BaseStream.Flush()
-        Start-Sleep -Milliseconds 250
-    } finally { $serial.Dispose() }
+        [IO.File]::WriteAllText($file,"A09 $Message"+[Environment]::NewLine,[Text.Encoding]::ASCII)
+        & "$env:SystemRoot\System32\cmd.exe" /d /c "type $file >COM1"
+        if ($LASTEXITCODE) {throw 'record_failed'}
+    } finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
 }
 function Stop-Guest([string]$Action) {
     if ($Action -notin @('/r','/s')) {throw 'invalid_power_action'}
     & C:\Windows\System32\shutdown.exe $Action /t 5 /f
     if ($LASTEXITCODE) {throw 'guest_shutdown_failed'}
 }
-$failure = 'setup'
+$failure = 'identity'
 $mayStop = $false
 try {
+    if ($env:SystemRoot -ine 'C:\Windows' -or ![Environment]::Is64BitProcess -or
+        ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {throw 'identity'}
+    $failure = 'firmware'
+    $machine = $null
+    for ($i=0; $i -lt 12 -and !$machine; $i++) {
+        try { $machine = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop }
+        catch { Start-Sleep -Seconds 5 }
+    }
+    if (!$machine) {throw 'cim_unavailable'}
+    # Require the per-VM hardware UUID or exact serial on every invocation.
+    $failure = 'smbios'
+    if ($machine.UUID -ine $uuid -and $machine.IdentifyingNumber -cne $expected) {throw 'wrong_machine'}
+    $failure = 'setup'
     if ($Mode -eq 'Prepare') {
         try {Send-Record 'prepare'} catch {}
         # SetupComplete stages the medium and schedules a separate SYSTEM job.
