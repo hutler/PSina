@@ -54,9 +54,9 @@ async function migrate(release,profile,afterStart){
 async function probe(db,c,release,server){
   await compatible(db,release,c.approval);
   const cfg=JSON.parse(bytes(server));
-  need(cfg.database.port===db.port && /^127\.\d+\.\d+\.\d+$/.test(cfg.server_name),'isolated_probe_required');
+  need(cfg.database.port===db.port && /^[a-zA-Z0-9.-]+$/.test(cfg.server_name),'isolated_probe_required');
   // No adapter listener during the probe and no externally routable endpoint.
-  cfg.listen=cfg.server_name+':0';
+  cfg.listen='127.0.0.1:0';
   delete cfg.adapter_listen;
   delete cfg.adapter_ca_file;
   const local=join(dirname(c.active),'probe-'+randomUUID()+'.json');

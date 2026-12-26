@@ -1,5 +1,6 @@
 // A15. Disposable clusters only. Never print runtime paths, IDs, secrets, or raw exception bodies.
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -53,6 +54,9 @@ async function recovery(){
     await a.client.sync();
     await a.client.sync();
     assert.equal((await matrix()).rights.length,1);
+    const formerAccess={...a.input,...write,action:'check'};
+    const initial=a.client.state();
+    assert.ok((await a.send({...formerAccess,sequence:initial.sequence,generation:initial.generation})).allowed);
     const agent=await issue(a,artist,artist,'agent',write);
     const independent=await issue(a,owner,product,'service',read);
     assert.ok((await post(artist,{action:'status',grant_id:agent.grant.grant_id})).available);
@@ -60,7 +64,7 @@ async function recovery(){
     const originalEpoch=(await db.admin.query('SELECT epoch FROM psina.principals WHERE id=$1',[owner.id])).rows[0].epoch;
     const generation=a.client.state().generation;
     const initialKey=(await db.admin.query("SELECT kid FROM psina.oidc_keys WHERE state='active'")).rows[0].kid;
-    let stale;
+    let stale,revocationAt;
     stage='online_base';
     const result=await rehearse(lab,{
       afterBackup:async c=>{
@@ -73,6 +77,7 @@ async function recovery(){
         assert.ok((await post(artist,{action:'revoke',grant_id,generation})).revoked);
         await access(owner,'exclude',{project,subject});
         await db.admin.query("UPDATE psina.principals SET status='blocked',version=version+1 WHERE id=$1",[artist.id]);
+        revocationAt=Date.now();
         assert.equal((await matrix()).rights.length,0);
         stage='seal';
       },
@@ -119,12 +124,14 @@ async function recovery(){
         assert.equal(view[0].data.rights.length,0);
         const snapshot=await a.send({action:'snapshot'});
         assert.ok(snapshot.generation>generation && snapshot.assignments.length===0);
-        assert.equal((await a.send({action:'check',...a.input,sequence:snapshot.sequence,generation:snapshot.generation})).allowed,false);
+        assert.equal((await a.send({...formerAccess,sequence:snapshot.sequence,generation:snapshot.generation})).allowed,false);
         for(const job of [agent,independent])assert.equal((await job.use()).ok,false);
       }
     });
     assert.ok(result.rpoMs<=86400000 && result.rtoMs<=3600000);
-    return {...result,missingAuthorityIsolated:true,wrongKeyIsolated:true,corruptionIsolated:true,
+    assert.ok(result.backupAt<=revocationAt && revocationAt<=result.confirmedAt);
+    return {...result,revocationAt,syntheticAgentGrant:agent.grant.grant_id,syntheticServiceGrant:independent.grant.grant_id,
+      missingAuthorityIsolated:true,wrongKeyIsolated:true,corruptionIsolated:true,
       gapIsolated:true,unsealedIsolated:true,changedProductIsolated:true,priorLoginDenied:true,
       blockedAccountDenied:true,sameOwner:true,sameSigningKey:true,oldTokenDenied:true,
       revokedAgentDenied:true,serviceDenied:true,rights:0,previousEpochRejected:true};
@@ -157,14 +164,14 @@ async function updates(){
     runCert(join(debug,'examples','lab-cert'+suffix),tls);
     save(factors,randomBytes(32));
     save(server,JSON.stringify({database:{name:'postgres',port:blue.port,password_file:runtime},
-      listen:'127.0.0.1:0',server_name:'127.0.0.1',certificate_file:join(tls,'cert.pem'),
+      listen:'127.0.0.1:0',server_name:'localhost',certificate_file:join(tls,'cert.pem'),
       private_key_file:join(tls,'key.pem'),ca_file:join(tls,'ca.pem'),factor_key_file:factors}));
     const login='owner',password=randomBytes(32).toString('base64url');
     const ticket={login,studio:'tide',token:run(prior.binary,['bootstrap',migration,'tide',login]).token};
-    const codes=await supervised(prior.binary,server,async({base,ca})=>{
-      const setup=await call(base,ca,'/auth/setup',ticket);
+    const codes=await supervised(prior.binary,server,async({base,origin,ca})=>{
+      const setup=await call(base,ca,'/auth/setup',ticket,null,null,origin);
       const {seed,challenge}=setup.body;
-      const activated=await call(base,ca,'/auth/activate',{...ticket,challenge,code:totp(seed),password});
+      const activated=await call(base,ca,'/auth/activate',{...ticket,challenge,code:totp(seed),password},null,null,origin);
       assert.equal(activated.status,200);
       return activated.body.codes;
     });
@@ -214,7 +221,6 @@ async function updates(){
     return {priorRevision:'65118f2',trials:reports};
   });
 }
-import {spawnSync} from 'node:child_process';
 function runCert(binary,tls){
   assert.equal(spawnSync(binary,[tls],{stdio:'ignore',windowsHide:true,timeout:30000}).status,0);
 }

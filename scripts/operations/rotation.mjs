@@ -2,7 +2,10 @@
 // interrupted attempt cannot be mistaken for a successful rotation.
 import {spawnSync} from 'node:child_process';
 import {X509Certificate} from 'node:crypto';
-import {bytes,command,requireState as need,save,sha} from './operator.mjs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {Client} from 'pg';
+import {bytes,privatePath,requireState as need,save,sha} from './operator.mjs';
 
 async function attempt(c,kind,fn){
   const status=c.rotation+'.'+kind;
@@ -53,4 +56,27 @@ export function signing(_,c){
     return JSON.parse(run(c,['oidc-key',c.migration,s.oidc_key_dir,c.action,...args]));
   });
 }
-await command(import.meta.url,{adapter,tls,signing});
+if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+  let db;
+  try{
+    const [mode,file,...extra]=process.argv.slice(2);
+    need(!extra.length && ['tls','signing','adapter'].includes(mode),'usage');
+    privatePath(file);
+    const c=JSON.parse(bytes(file));
+    need(c.rotation,'status_path_required');
+    if(mode==='adapter'){
+      save(c.rotation+'.adapter',JSON.stringify({ok:false,at:Date.now()}),true);
+      privatePath(c.migration);
+      const p=JSON.parse(bytes(c.migration));
+      privatePath(p.password_file);
+      need(Number.isInteger(p.port) && p.port>0,'migration_profile');
+      db=new Client({user:'psina_migrator',database:p.name,host:'127.0.0.1',port:p.port,
+        password:bytes(p.password_file).toString().trimEnd(),connectionTimeoutMillis:5000,statement_timeout:10000});
+      await db.connect();
+    }
+    console.log(JSON.stringify(await ({tls,signing,adapter})[mode](db,c)));
+  }catch{
+    console.error('{"error":"rotation_failed"}');
+    process.exitCode=1;
+  }finally{await db?.end().catch(()=>{})}
+}

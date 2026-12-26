@@ -59,7 +59,8 @@ export async function inspect(db,c,now=Date.now()){
   if(data?.withdrawal_ms>=10000)alerts.push('withdrawal_overdue');
   if(data?.logout_ms>=10000)alerts.push('logout_overdue');
   const driftMs=clock(server.time_reference_file,now);
-  if(driftMs===null || Math.abs(driftMs)>60000)alerts.push('time_untrusted');
+  if(!server.time_reference_file)alerts.push('time_unmonitored');
+  else if(driftMs===null || Math.abs(driftMs)>60000)alerts.push('time_untrusted');
   let backupAgeMs=null;
   try{
     const at=verifiedBackupTime(c);
@@ -101,7 +102,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     privatePath(file);
     const c=read(file),p=c.monitor;
     privatePath(p.password_file);
-    requireState(['psina_migrator','psina_auditor'].includes(p.user) &&
+    requireState(['psina_migrator','psina_monitor'].includes(p.user) &&
       Number.isInteger(p.port) && p.port>0,'monitor_profile');
     do{
       const db=new Client({user:p.user,database:p.name,host:'127.0.0.1',port:p.port,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {restricted} from './operations/rehearsal.mjs';
 import {mkdirSync,readFileSync,writeFileSync,realpathSync} from 'node:fs';
@@ -80,12 +81,41 @@ await withAdapters(async({lab,db,artist,a,b,request,read})=>{
   a.online=true;
   await a.client.sync();
   assert.equal((await inspect(db.migrator,c)).metrics.offline,0);
+  const migration=join(secret,'migration.json');
+  const password_file=join(secret,'migration-key');
+  save(password_file,db.migratorPassword);
+  save(migration,JSON.stringify({name:'postgres',port:db.port,password_file}));
+  const monitor={user:'psina_monitor',password_file:join(secret,'monitor-key'),name:'postgres',port:db.port};
+  const pass=randomBytes(32).toString('hex');
+  save(monitor.password_file,pass);
+  await db.admin.query("CREATE ROLE psina_monitor LOGIN PASSWORD '"+pass+"';"+
+    "GRANT USAGE ON SCHEMA psina TO psina_monitor;"+
+    "GRANT EXECUTE ON FUNCTION psina.operational_metrics() TO psina_monitor");
+  const config=join(secret,'operator.json');
+  save(config,JSON.stringify({...rotate,migration,expected:peer(lab,'a').fingerprint,monitor}));
+  function cli(tool,...args){
+    const r=spawnSync(process.execPath,['scripts/operations/'+tool+'.mjs',...args],{
+      timeout:60000,windowsHide:true,encoding:'utf8'});
+    assert.equal(r.status,0,tool+' '+args[0]);
+    return JSON.parse(r.stdout);
+  }
+  assert.equal(cli('rotation','adapter',config).fingerprint,peer(lab,'d').fingerprint);
+  const snapshot={action:'snapshot',schema_version:1};
+  assert.equal((await peer(lab,'a').post(a.installation,snapshot)).status,403);
+  assert.equal((await peer(lab,'d').post(a.installation,snapshot)).status,200);
+  sample();
+  await b.client.sync();
+  const packed=join(secret,'diagnostics.gz');
+  const healthy=cli('diagnostics','archive',config,packed);
+  assert.equal(healthy.metrics.rotations,1);
+  assert.deepEqual(healthy.alerts,[]);
+  assert.deepEqual(JSON.parse(gunzipSync(readFileSync(packed))),healthy);
   await lab.shutdown();
   const down=await inspect(null,c);
   assert.ok(down.alerts.includes('database_unavailable') && down.alerts.includes('process_down'));
   const proof={commit:process.env.GITHUB_SHA,os:process.platform,T151:true,initial,stopped:report,
     boundaryMs:60000,rejectedMs:60001,expiredSample:true,expiredBackup:true,archiveChecked:true,
-    down:down.alerts,rotationFailure:true};
+    down:down.alerts,rotationFailure:true,cliRotation:true,monitorRole:true};
   writeFileSync(join(process.env.RUNNER_TEMP,'diagnostics.json'),JSON.stringify(proof));
   console.log(JSON.stringify(proof));
 },{stablePorts:true});
