@@ -44,7 +44,7 @@ export async function begin(lab, c, p, purpose) {
   return {state, url, flow, callback};
 }
 
-async function provision(lab, owner, provider) {
+export async function provision(lab, owner, provider) {
   const {config} = provider;
   const path = join(lab.db.root, config.id + '.json');
   writeFileSync(path, JSON.stringify(config), {flag:'wx', mode:0o600});
@@ -86,5 +86,5 @@ export async function withExternal(test) {
       assert.equal(policy.applied, true);
       return await test(Object.assign(lab, {owner, person, alpha, beta}));
     } finally { await close(); }
-  }, {oidc:true, external:true});
+  }, {oidc:true, external:true, stablePorts:true});
 }

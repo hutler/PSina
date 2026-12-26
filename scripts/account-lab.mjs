@@ -62,7 +62,7 @@ export function exchange(url, ca, method, headers = {}, body) {
   });
 }
 
-export async function withAccounts(test, {oidc=false,external=false,adapters=false}={}) {
+export async function withAccounts(test, {oidc=false,external=false,adapters=false,stablePorts=false}={}) {
   return withPostgres(async db => {
     const save = (name, data) => {
       const file = join(db.root, name);
@@ -79,14 +79,15 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
     }));
     const host=oidc?'127.0.0.4':'127.0.0.1';
     const keyDir=join(db.root,'signing');
-    const config = save('server.json', JSON.stringify({
+    const settings = {
       database, listen:host+':0', server_name:host, ca_file:caFile,
       ...(oidc && {oidc_key_dir:keyDir}),
       ...(external && {external_dir:db.root}),
       ...(adapters && {adapter_listen:host+':0',adapter_ca_file:join(tls,'adapter-ca.pem')}),
       factor_key_file:save('factor-key', randomBytes(32)),
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
-    }));
+    };
+    const config = save('server.json', JSON.stringify(settings));
     run(service, ['migrate', migration]);
     const command=(name,...args)=>parse(run(service,[name,migration,...args]));
     const key=(action,...args)=>command('oidc-key',keyDir,action,...args);
@@ -98,8 +99,11 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
     };
 
     let base, adapterBase, stop, log = '';
-    async function restart() {
+    async function shutdown() {
       if (stop) await stop();
+    }
+    async function restart() {
+      await shutdown();
       const child = spawn(service, ['serve', config, '--supervised'], { windowsHide:true });
       const done = new Promise(resolve => child.once('close', resolve));
       child.stdin.on('error', () => {}); // The process may exit before stdin is closed.
@@ -136,16 +140,27 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
       });
       const { listening, adapter_listening } = parse(first);
       if (!listening.startsWith(host+':') || !/^127\.0\.0\.[14]:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
-      base = 'https://' + listening;
       if (adapters) {
         if (typeof adapter_listening !== 'string' || !adapter_listening.startsWith(host+':') ||
             !/^127\.0\.0\.[14]:\d+$/.test(adapter_listening) || adapter_listening === listening) {
           throw new Error('Unexpected adapter listener');
         }
-        adapterBase = 'https://' + adapter_listening;
       } else if (adapter_listening != null) {
         throw new Error('Unexpected active adapter listener');
       }
+      if (stablePorts) {
+        // Let the OS choose addresses at first bind. Reuse those exact origins
+        // for the registered OIDC issuer, IdP callbacks and adapter transports.
+        if (!base) {
+          settings.listen = listening;
+          if (adapters) settings.adapter_listen = adapter_listening;
+          writeFileSync(config, JSON.stringify(settings), {mode:0o600});
+        } else if (listening !== settings.listen || (adapters && adapter_listening !== settings.adapter_listen)) {
+          throw new Error('Account lab listener changed on restart');
+        }
+      }
+      base = 'https://' + listening;
+      if (adapters) adapterBase = 'https://' + adapter_listening;
       const ready = await exchange(base + '/readyz', ca, 'GET');
       if (ready.status !== 200 || !parse(ready.raw).ready) throw new Error('Account lab is not ready');
       return base;
@@ -178,9 +193,9 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
     try {
       await restart();
       return await test({db, service, migration, get base() { return base; },
-        get adapterBase() { return adapterBase; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
+        get adapterBase() { return adapterBase; }, ca, caFile, client, bootstrap, shutdown, restart, command, key, logs:() => log});
     } finally {
-      if (stop) await stop();
+      await shutdown();
     }
   });
 }

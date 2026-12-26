@@ -1,4 +1,4 @@
-// Shared PSina side of the M10 and M11 integration tests.
+// Shared PSina side of the M10, M11 and M12 integration tests.
 // The product owns its local authentication, principal IDs, ACL and writes.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -55,7 +55,7 @@ async function delegate(site,artist,target,params,{max_uses=1,seconds=900}) {
   };
 }
 
-export function withProduct(test) {
+export function withProduct(test,{pilot=false}={}) {
   return withAccounts(async lab => {
     const {db,base:issuer,ca} = lab;
     const owner = await enroll(lab,null,'owner');
@@ -65,12 +65,11 @@ export function withProduct(test) {
     const created = await db.app.query('SELECT psina.create_project($1,$2,$3) AS ok',
       [owner.id,project,'Tide']);
     assert.equal(created.rows[0].ok,true);
-    const clients = [];
     const sites = [];
     const tls = file => readFileSync(join(db.root,'tls',file+'.pem'));
 
     async function connect({
-      name='a',installation='lode-sq',local_id='10',local_project='1',targets=defaults,
+      name='a',peerName=name,installation='lode-sq',local_id='10',local_project='1',targets=defaults,
       redirectUri='https://127.0.0.1:8443/callback',
       logoutUri=new URL('/backchannel',redirectUri).href,prove,adapter,
       kind='lode',additional=[],inventory={},
@@ -78,10 +77,15 @@ export function withProduct(test) {
       const artist=artists[name],subject=artist.id;
       const matrix=(id=subject)=>access(owner,'matrix',{project,subject:id});
       assert.equal(typeof local_id,'string','Preserve exact local IDs');
-      const {fingerprint} = peer(lab,name);
+      const {fingerprint} = peer(lab,peerName);
       targets = targets.map(({object_type,object_id,operation}) => ({object_type,object_id,operation}));
-      const send = createTransport({origin:lab.adapterBase,installation,ca,
-        cert:tls(name+'-cert'),key:tls(name+'-key')});
+      const transport = createTransport({origin:lab.adapterBase,installation,ca,
+        cert:tls(peerName+'-cert'),key:tls(peerName+'-key')});
+      let stopped = false;
+      async function send(body) {
+        if (stopped) throw new Error('Adapter stopped');
+        return transport(body);
+      }
       const admin = (action,body={},actor=owner) => post(actor,'adapter',{action,installation,...body});
       await admin('register',{product:kind,fingerprint,owner:product.id,
         adapter_version:'1.0',contract_version:1,capability_version:1});
@@ -128,11 +132,28 @@ export function withProduct(test) {
         return {...result,subject:info.sub};
       }
 
-      const client = policy({adapter,send,file:join(db.root,kind+'-'+name+'.sqlite'),installation,
+      const open = () => policy({adapter,send,file:join(db.root,kind+'-'+peerName+'.sqlite'),installation,
         users:[...links.values()].map(l=>l.local_id),...inventory,verifyRecovery:async proof => proof==='lab-recovery',
         accepts:row => row.local_project===local_project && targets.some(t => same(t,row)),
         authorize:row => links.get(row.principal_id)?.local_id===row.local_id && row.project_id===project});
-      clients.push(client);
+      let client = open();
+      function stopAdapter() {
+        stopped = true;
+        client.close();
+      }
+      async function startAdapter() {
+        assert.ok(stopped,'Adapter is already running');
+        // Reopening the same store discards cached reads, keeps receipts and
+        // requires a full snapshot before the new client can authorize work.
+        client = open();
+        stopped = false;
+        try {
+          return await sync();
+        } catch (error) {
+          stopAdapter();
+          throw error;
+        }
+      }
       const status = () => admin('status');
       async function sync() {
         await client.sync();
@@ -199,27 +220,30 @@ export function withProduct(test) {
       // Always ask the current PSina server. Product ACLs are a separate
       // prerequisite and must still be checked in Lode on every action.
       async function check(accessToken,target=targets[0]) {
-        if (typeof accessToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(accessToken)) return false;
+        if (stopped || typeof accessToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(accessToken)) return false;
+        const current = client;
         const state = client.state();
         if (state.reconcile || state.pendingAck || !targets.some(t => same(t,target))) return false;
         const {sequence,generation} = state;
         const {object_type,object_id,operation} = target;
         const result = await send({action:'check',access_token:accessToken,principal_id:subject,
           project_id:project,local_id,object_type,object_id,operation,sequence,generation});
-        return result.allowed===true && result.sequence===sequence && result.generation===generation;
+        return !stopped && current===client && result.allowed===true &&
+          result.sequence===sequence && result.generation===generation;
       }
-      const site = {issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,client,
+      const site = {issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,
+        get client() { return client; },stopAdapter,startAdapter,
         installation,subject,project,local_id,local_project,targets,link_id:linked.link_id,
         check,status,sync,setMode,grant,revoke,exclude,links,
         agent:(target,params={},options={}) => delegate(site,artist,known(target),params,options)};
-      sites.push({sync,issued});
+      sites.push({sync,issued,stopAdapter});
       return site;
     }
 
     try {
       return await test({lab,db,owner,artists,product,project,connect});
     } finally {
-      for (const client of clients) client.close();
+      for (const site of sites) site.stopAdapter();
     }
-  },{adapters:true,oidc:true});
+  },{adapters:true,oidc:true,external:pilot,stablePorts:pilot});
 }

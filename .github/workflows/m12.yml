@@ -1,0 +1,106 @@
+name: PSina joint pilot
+on:
+  push:
+    branches: [main, 'm12/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      LODE_BUILD_VERSION: 0.5.4+psina.740450a4
+      LODE_BIN: mine/lode/target/debug
+      POTASK_OLD: legacy
+      POTASK_NEW: product
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/POTaskUHA
+          ref: 1722ef2a9f364280ceec6e40b30970c8818248b3
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Lode
+          ref: 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
+          path: mine
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pin both versions of POTaskUHA and check the migration patch
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          test "$(git -C product rev-parse HEAD)" = 1722ef2a9f364280ceec6e40b30970c8818248b3
+          git -C product worktree add --detach ../legacy HEAD
+          mkdir -p legacy/crates/potask-store/examples
+          cp adapters/potask/legacy.rs legacy/crates/potask-store/examples/
+          git -C product apply --index ../adapters/potask/store.patch
+          tree=$(git -C product write-tree)
+          echo "POTaskUHA tree $tree"
+          test "$tree" = 6a339467a290911f501bf043ccd26e9c640393ad
+          sha256sum adapters/potask/{store.patch,legacy.rs}
+      - name: Verify the Lode source and prepare PSina
+        run: |
+          test "$(git -C mine rev-parse HEAD)" = 4beae06d2e43b2ebb720d4470fdaa0d449f22c64
+          git -C mine apply --index ../adapters/lode/core.patch
+          tree=$(git -C mine write-tree)
+          test "$(git -C mine rev-parse "$tree:lode")" = 740450a44f384478424ce4ad87475101508f4b8a
+          sha256sum adapters/lode/core.patch
+          npm ci --no-audit --no-fund --ignore-scripts
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: binaries
+        with:
+          key: pilot-v1-${{ runner.os }}-${{ hashFiles('Cargo.*','src/**','examples/**','migrations/**','web/**','build.rs','adapters/potask/*.rs','adapters/potask/*.patch','adapters/lode/core.patch','.github/workflows/m12.yml') }}
+          path: |
+            target/debug/psina*
+            target/debug/examples/lab-cert*
+            mine/lode/target/debug/lode*
+            product/target/debug/examples/psina*
+            legacy/target/debug/examples/legacy*
+      - name: Build PSina, Lode and isolated store drivers for schema 6 and 7
+        if: steps.binaries.outputs.cache-hit != 'true'
+        run: |
+          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p potask-store --example legacy
+          cargo build --manifest-path product/Cargo.toml --locked --quiet -p potask-store --example psina
+          (cd mine/lode && cargo build --locked --quiet --bin lode --bin loded)
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
+          path: |
+            target/debug/psina*
+            target/debug/examples/lab-cert*
+            mine/lode/target/debug/lode*
+            product/target/debug/examples/psina*
+            legacy/target/debug/examples/legacy*
+      - name: Joint pilot in a disposable lab
+        run: node scripts/test-pilot.mjs
+      - name: Keep the version manifest, assignment IDs and rollback measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A12-${{ matrix.os }}
+          path: ${{ runner.temp }}/pilot.json
+          if-no-files-found: error

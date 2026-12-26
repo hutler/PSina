@@ -48,12 +48,24 @@ export function bridge({installation,call,team_id}) {
     const belongs=r=>r.principal_id===subject && r.local_id===local_id && r.project_id===project &&
       r.local_project===local_project && Object.entries(target).every(([k,v])=>r[k]===v);
     const pin=r=>JSON.stringify([r.request_id,r.version]);
-    const initial=new Set(client.state().assignments.filter(belongs).map(pin));
+    // A login belongs to one open adapter. Its cached assignment IDs cannot
+    // be carried over to a fresh client, even when it reopens the same store.
+    function assignments() {
+      if(!client || site.client!==client) return [];
+      try {
+        const state=client.state();
+        return state.reconcile || state.pendingAck ? [] : state.assignments;
+      } catch {
+        // A stopped adapter has already closed SQLite. Fail like a missing grant.
+        return [];
+      }
+    }
+    const initial=new Set(assignments().filter(belongs).map(pin));
     const expires=Math.min(claims.exp*1000,Date.now()+300000);
     let active=true;
     async function authorize() {
       const current=()=>active && epoch===start && Date.now()<expires &&
-        client.state().assignments.some(r=>belongs(r) && initial.has(pin(r)));
+        assignments().some(r=>belongs(r) && initial.has(pin(r)));
       const until=Math.min(expires,Date.now()+5000);
       if(!current() || !await client.check({...target,principal_id:subject,local_id,project_id:project,
           access_token:accessToken}) || !current() || Date.now()>=until) {

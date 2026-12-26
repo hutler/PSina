@@ -61,7 +61,7 @@ export async function seed({admin,original,api,dir,userName,upstream}) {
     return createHash('sha256').update(JSON.stringify(data)).digest('hex');
   };
   const before=await snapshot(admin);
-  return async()=>{
+  return async(expectedShelves=2)=>{
     const logged=await api('/auth/login',{body:{name:'admin',password}});
     assert.equal(logged.status,200);
     const token=logged.data.token;
@@ -69,7 +69,7 @@ export async function seed({admin,original,api,dir,userName,upstream}) {
     assert.equal(before,after);
     const shelves=await api('/depots/game/shelves',{token});
     assert.equal(shelves.status,200);
-    assert.equal(shelves.data.shelves.length,2,'one existing and one proposed shelf');
+    assert.equal(shelves.data.shelves.length,expectedShelves,'unexpected shelf count');
     return {before,after};
   };
 }

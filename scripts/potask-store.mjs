@@ -100,14 +100,14 @@ export async function seed(root) {
 
 // Compare all business rows before any deliberate policy or workflow change.
 // Include just the password presence flag, never credential material.
-export function projection(root,f) {
+export function projection(root,f,installation='potask-sq') {
   return database(root,db=>{
     const rows={};
     for (const table of ['projects','teams','members','tasks','assignments','proposals','comments'])
       rows[table]=db.prepare('SELECT * FROM '+table).all();
     rows.users=db.prepare('SELECT id,username,admin,owner_id,password_hash IS NOT NULL AS has_password FROM users').all();
     rows.audit=db.prepare('SELECT * FROM audit WHERE seq<=?').all(f.auditEnd);
-    return {format:1,product:'potask',installation:{id:'potask-sq',database:'sqlite'},rows};
+    return {format:1,product:'potask',installation:{id:installation,database:'sqlite'},rows};
   });
 }
 
@@ -130,7 +130,8 @@ export function snapshot(root,f) {
     };
     assert.equal(state.proposals.length,1);
     assert.equal(state.comments[0].author,f.owner);
-    assert.ok(state.history.length && state.attribution.length===5 && state.members.length===3);
+    assert.ok(state.history.length && state.attribution.length===5);
+    assert.equal(state.members.filter(m=>m.project===f.project).length,3);
     return hash(JSON.stringify(state));
   });
 }
