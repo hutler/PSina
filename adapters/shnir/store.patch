@@ -1,0 +1,348 @@
+diff --git a/crates/shnir-ops/src/lib.rs b/crates/shnir-ops/src/lib.rs
+index c700d2f616b9458eea1fc32dfc6f7b978ae5c894..61ea9a3ef4d4569e21e6e58e27e766a2021fafe7 100644
+--- a/crates/shnir-ops/src/lib.rs
++++ b/crates/shnir-ops/src/lib.rs
+@@ -15,6 +15,7 @@ pub mod ingest;
+ mod investigation;
+ mod maintenance;
+ mod potask;
++pub mod psina;
+ pub mod read;
+ mod releases;
+ mod storage;
+@@ -80,6 +81,20 @@ impl App {
+         if r.get::<bool, _>("revoked") || exp != 0 && exp <= now() {
+             return Err(UNAUTH);
+         }
++        if !matches!(r.get::<&str, _>("role"), "admin" | "ingest" | "publisher")
++            && scalar::<_, bool>(
++                "SELECT EXISTS(SELECT 1 FROM psina_retired WHERE digest=?) OR EXISTS(
++                 SELECT 1 FROM psina_links WHERE project=? AND
++                 (mode='managed' OR (mode='pilot' AND actor=?)))",
++            )
++            .bind(r.get::<&str, _>("digest"))
++            .bind(r.get::<&str, _>("project"))
++            .bind(r.get::<&str, _>("actor"))
++            .fetch_one(self.db())
++            .await?
++        {
++            return Err(UNAUTH);
++        }
+         Ok(Actor {
+             digest: r.get("digest"),
+             propose: r.get("propose"),
+diff --git a/crates/shnir-ops/src/psina.rs b/crates/shnir-ops/src/psina.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..20f3f9575e6b6da68369cdb37f3f351645328cd0
+--- /dev/null
++++ b/crates/shnir-ops/src/psina.rs
+@@ -0,0 +1,202 @@
++//! Private server-side API for the mutually authenticated PSina adapter.
++//! Never expose these commands through the native bearer/session endpoints.
++use super::*;
++use base64::{Engine, engine::general_purpose::STANDARD};
++use std::fmt::Write;
++
++fn require(ok: bool) -> Result<()> {
++    if ok { Ok(()) } else { Err(DENY) }
++}
++
++fn fresh(v: &V) -> Result<()> {
++    let now = Utc::now().timestamp_millis();
++    require(
++        v["until"]
++            .as_i64()
++            .is_some_and(|t| t > now && t <= now + 5000),
++    )
++}
++
++impl App {
++    pub async fn psina(&self, op: &str, v: &V) -> Result<V> {
++        let inst = req(v, "installation")?;
++        let p = req(v, "project")?;
++        let mut tx = self.db().begin_with("BEGIN IMMEDIATE").await?;
++        let db = &mut *tx;
++        if matches!(op, "identify" | "link") {
++            let actor:String=scalar("SELECT k.actor FROM keys k JOIN projects p ON p.id=k.project
++                WHERE k.digest=? AND k.project=? AND k.role IN ('operator','reader') AND p.archived=0
++                AND k.revoked=0 AND k.expires>unixepoch()
++                AND NOT EXISTS(SELECT 1 FROM psina_retired WHERE digest=k.digest)
++                AND NOT EXISTS(SELECT 1 FROM psina_links WHERE project=k.project AND mode<>'standalone')")
++                .bind(hash(req(v,"key")?)).bind(p).fetch_optional(&mut *db).await?.ok_or(DENY)?;
++            if op == "link" {
++                require(v["actor"] == actor)?;
++                q("INSERT INTO psina_links(actor,project,installation,subject) VALUES(?,?,?,?)")
++                    .bind(&actor)
++                    .bind(p)
++                    .bind(inst)
++                    .bind(req(v, "subject")?)
++                    .execute(&mut *db)
++                    .await?;
++            }
++            tx.commit().await?;
++            return Ok(json!({"actor":actor}));
++        }
++        let actor = req(v, "actor")?;
++        let sub = req(v, "subject")?;
++        let row = q("SELECT l.mode,k.role,k.raw FROM psina_links l
++            JOIN projects p ON p.id=l.project LEFT JOIN keys k ON k.actor=l.actor AND k.project=l.project
++            AND k.role IN ('operator','reader') AND k.revoked=0 AND k.expires>unixepoch()
++            WHERE l.installation=? AND l.project=? AND l.actor=? AND l.subject=?
++            AND ((p.archived=0 AND k.actor IS NOT NULL) OR ?)")
++        .bind(inst)
++        .bind(p)
++        .bind(actor)
++        .bind(sub)
++        .bind(op=="mode" && v["mode"]=="standalone")
++        .fetch_optional(&mut *db)
++        .await?
++        .ok_or(DENY)?;
++        let mode = row.get::<&str, _>("mode");
++        if op == "mode" {
++            let next = req(v, "mode")?;
++            require(matches!(next, "managed" | "pilot" | "standalone"))?;
++            if next != mode {
++                // Invalidate Native and PSina sessions on both sides of the boundary.
++                q("INSERT OR IGNORE INTO psina_retired SELECT digest FROM keys
++                    WHERE project=? AND role NOT IN ('ingest','publisher','admin')
++                    AND (actor=? OR ?='managed' OR ?='managed')")
++                .bind(p)
++                .bind(actor)
++                .bind(next)
++                .bind(mode)
++                .execute(&mut *db)
++                .await?;
++                q(
++                    "DELETE FROM sessions WHERE key_hash IN (SELECT digest FROM psina_retired)
++                    OR (installation=? AND actor=?)",
++                )
++                .bind(inst)
++                .bind(actor)
++                .execute(&mut *db)
++                .await?;
++                q("DELETE FROM mcp_sessions WHERE digest IN (SELECT digest FROM psina_retired)")
++                    .execute(&mut *db)
++                    .await?;
++                q("UPDATE psina_links SET mode=? WHERE actor=?")
++                    .bind(next)
++                    .bind(actor)
++                    .execute(&mut *db)
++                    .await?;
++            }
++            tx.commit().await?;
++            return Ok(json!({"mode":next}));
++        }
++        require(mode != "standalone")?;
++        fresh(v)?;
++        let machine = op == "agent.summary";
++        let mut trace = uid();
++        let result = if op == "sign-in" {
++            let expires = v["expires"].as_i64().ok_or(DENY)?;
++            require(expires > now() && expires <= now() + 300)?;
++            let token = uid();
++            trace = hash(&token)[..16].to_owned();
++            q("DELETE FROM sessions WHERE expires<=unixepoch()")
++                .execute(&mut *db)
++                .await?;
++            q("INSERT INTO sessions(digest,csrf,expires,source,actor,installation,subject,project)
++                VALUES(?,?,?,'psina',?,?,?,?)")
++                .bind(hash(&token)).bind(uid()).bind(expires).bind(actor).bind(inst).bind(sub)
++                .bind(p).execute(&mut *db).await?;
++            json!({"session":token,"actor":actor,"source":"psina"})
++        } else {
++            if !machine {
++                let key = hash(req(v, "session")?);
++                trace = key[..16].to_owned();
++                q(
++                    "SELECT 1 FROM sessions WHERE digest=? AND source='psina' AND actor=?
++                    AND subject=? AND installation=? AND project=? AND expires>unixepoch()",
++                )
++                .bind(key)
++                .bind(actor)
++                .bind(sub)
++                .bind(inst)
++                .bind(p)
++                .fetch_optional(&mut *db)
++                .await?
++                .ok_or(DENY)?;
++            }
++            match op {
++                "summary" | "search" | "export" | "agent.summary" => {
++                    // Only closed enums and counts, never titles, user text, IDs,
++                    // exception data, file metadata, URLs or the raw event payload.
++                    let filter = if op == "search" { req(v, "q")? } else { "" };
++                    let groups = q("SELECT severity,count(*) n FROM events
++                         JOIN issues ON issues.project=events.project AND issues.id=events.issue
++                         WHERE events.project=? AND severity IN ('info','warning','error','fatal')
++                         AND (?='' OR severity=?) GROUP BY severity ORDER BY severity")
++                    .bind(p)
++                    .bind(filter)
++                    .bind(filter)
++                    .fetch_all(&mut *db)
++                    .await?;
++                    let mut csv = String::from("severity,count\n");
++                    let mut items = Vec::new();
++                    for group in groups {
++                        let severity = group.get::<&str, _>("severity");
++                        let n = group.get::<i64, _>("n");
++                        writeln!(csv, "{severity},{n}").map_err(|_| DENY)?;
++                        items.push(json!({"severity":severity,"count":n}));
++                    }
++                    if op == "export" {
++                        json!({"csv":csv})
++                    } else {
++                        json!({"items":items})
++                    }
++                }
++                "dump" | "attachment" | "file" => {
++                    require(
++                        row.get::<&str, _>("role") == "operator"
++                            && row.get::<bool, _>("raw")
++                            && v["operator"] == true
++                            && v["raw"] == true,
++                    )?;
++                    let file=q("SELECT f.path,f.sha,f.size,f.kind FROM files f JOIN events e
++                        ON e.project=f.project AND e.id=f.id WHERE f.project=? AND f.id=? AND f.fid=?
++                        AND f.state='available' AND e.accepted>unixepoch()-14*86400")
++                        .bind(p).bind(req(v,"event")?).bind(req(v,"file")?)
++                        .fetch_optional(&mut *db).await?.ok_or(DENY)?;
++                    require(matches!(
++                        (op, file.get::<&str, _>("kind")),
++                        ("dump" | "file", "minidump") | ("attachment" | "file", "log")
++                    ))?;
++                    let name = file.get::<&str, _>("path");
++                    require(name.len() == 32 && name.bytes().all(|c| c.is_ascii_hexdigit()))?;
++                    let path = self.store.root.join("blobs").join(name);
++                    let metadata = tokio::fs::symlink_metadata(&path).await?;
++                    require(
++                        metadata.is_file()
++                            && metadata.len() <= 64 * 1024 * 1024
++                            && metadata.len() as i64 == file.get::<i64, _>("size"),
++                    )?;
++                    let bytes = tokio::fs::read(path).await?;
++                    require(hash(&bytes) == file.get::<&str, _>("sha"))?;
++                    json!({"content_base64":STANDARD.encode(bytes)})
++                }
++                _ => return Err(DENY),
++            }
++        };
++        let principal = if machine {
++            req(v, "executor_id")?
++        } else {
++            actor
++        };
++        q("INSERT INTO audit(at,actor,action,subject,project,session,request) VALUES(?,?,?,?,?,?,?)")
++            .bind(now()).bind(principal).bind(format!("psina.{op}")).bind(sub).bind(p).bind(trace)
++            .bind(req(v,"request_id")?).execute(&mut *db).await?;
++        fresh(v)?;
++        tx.commit().await?;
++        Ok(result)
++    }
++}
+diff --git a/crates/shnir-store/src/lib.rs b/crates/shnir-store/src/lib.rs
+index 53c9a648a26d29ec931a6793497e219eb1c149b4..20f17c97081eec4ae8c879634743979c1da7e67b 100644
+--- a/crates/shnir-store/src/lib.rs
++++ b/crates/shnir-store/src/lib.rs
+@@ -83,7 +83,7 @@ impl Store {
+         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+             .fetch_one(&db)
+             .await?;
+-        ensure!(version <= 4, "newer database schema");
++        ensure!(version <= 5, "newer database schema");
+         if version == 0 {
+             let mut tx = db.begin().await?;
+             sqlx::raw_sql(include_str!("schema.sql"))
+@@ -112,6 +112,13 @@ impl Store {
+                 .await?;
+             tx.commit().await?;
+         }
++        if version < 5 {
++            let mut tx = db.begin().await?;
++            sqlx::raw_sql(include_str!("psina.sql"))
++                .execute(&mut *tx)
++                .await?;
++            tx.commit().await?;
++        }
+         // Keep the quota check off multi-kilobyte event payload pages.
+         sqlx::query(
+             "CREATE INDEX IF NOT EXISTS active_events ON events(project) WHERE payload IS NOT NULL",
+diff --git a/crates/shnir-store/src/psina.sql b/crates/shnir-store/src/psina.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..b75bbce7351864d656851c85e826af7b2bc6f30c
+--- /dev/null
++++ b/crates/shnir-store/src/psina.sql
+@@ -0,0 +1,25 @@
++-- One installation and one immutable local actor per operator link.
++CREATE TABLE psina_links(
++    actor TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
++    installation TEXT NOT NULL, subject TEXT NOT NULL,
++    mode TEXT NOT NULL DEFAULT 'standalone' CHECK(mode IN ('standalone','pilot','managed')),
++    UNIQUE(installation,subject), UNIQUE(actor,installation,subject,project)
++) STRICT;
++ALTER TABLE sessions RENAME TO sessions_v4;
++CREATE TABLE sessions(
++    digest TEXT PRIMARY KEY, key_hash TEXT REFERENCES keys(digest), csrf TEXT NOT NULL,
++    expires INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'key',
++    actor TEXT, installation TEXT, subject TEXT, project TEXT,
++    FOREIGN KEY(actor,installation,subject,project)
++        REFERENCES psina_links(actor,installation,subject,project) ON DELETE CASCADE,
++    CHECK((source='key' AND key_hash IS NOT NULL AND actor IS NULL AND installation IS NULL
++          AND subject IS NULL AND project IS NULL)
++       OR (source='psina' AND key_hash IS NULL AND actor IS NOT NULL AND installation IS NOT NULL
++          AND subject IS NOT NULL AND project IS NOT NULL))
++) STRICT;
++INSERT INTO sessions(digest,key_hash,csrf,expires) SELECT * FROM sessions_v4;
++DROP TABLE sessions_v4;
++-- Old human and agent credentials do not revive on rollback. Technical
++-- credentials and the separate local emergency administrator are unaffected.
++CREATE TABLE psina_retired(digest TEXT PRIMARY KEY) STRICT;
++PRAGMA user_version=5;
+diff --git a/crates/shnir/src/backup.rs b/crates/shnir/src/backup.rs
+index c715bdd3be412bb9cfe231920356564de4377d3b..b0051ddda92591ee446fd27e497af869da9d73ef 100644
+--- a/crates/shnir/src/backup.rs
++++ b/crates/shnir/src/backup.rs
+@@ -111,7 +111,7 @@ async fn inventory(root: &Path) -> Result<V> {
+         .fetch_one(&mut db)
+         .await?;
+     ensure!(
+-        version == 4,
++        matches!(version, 4 | 5),
+         Failure("unsupported_version", "use_compatible_binary")
+     );
+     let checks: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+@@ -203,7 +203,7 @@ pub async fn create(source: &Path, dest: &Path) -> Result<V> {
+         .fetch_one(&mut db)
+         .await?;
+     ensure!(
+-        version == 4,
++        matches!(version, 4 | 5),
+         Failure("unsupported_version", "use_compatible_binary")
+     );
+     ensure!(
+@@ -216,6 +216,13 @@ pub async fn create(source: &Path, dest: &Path) -> Result<V> {
+         .await?;
+     db.close().await?;
+     let mut snapshot = connect(root, false, false).await?;
++    if version == 5 {
++        sqlx::raw_sql(
++            "PRAGMA secure_delete=ON; DELETE FROM psina_retired; DELETE FROM psina_links;",
++        )
++        .execute(&mut snapshot)
++        .await?;
++    }
+     sqlx::raw_sql(
+         "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
+         DELETE FROM sessions; DELETE FROM mcp_sessions; DELETE FROM keys;
+diff --git a/crates/shnir/src/http.rs b/crates/shnir/src/http.rs
+index 82b07d7e5078467178d8c4d7b72aa3bfbb6cd24d..c7fb5d9f7fa8241a998091b3b9169d8f69d23498 100644
+--- a/crates/shnir/src/http.rs
++++ b/crates/shnir/src/http.rs
+@@ -140,7 +140,7 @@ async fn dispatch(s: &Server, r: Request) -> Result<Response> {
+         }
+         let sid = uid();
+         let csrf = uid();
+-        q("INSERT INTO sessions VALUES(?,?,?,?)")
++        q("INSERT INTO sessions(digest,key_hash,csrf,expires) VALUES(?,?,?,?)")
+             .bind(hash(&sid))
+             .bind(hash(token))
+             .bind(&csrf)

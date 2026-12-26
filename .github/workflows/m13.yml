@@ -1,0 +1,88 @@
+name: PSina Shnir integration
+on:
+  push:
+    branches: [main, 'm13/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shnir:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PSINA_MAINTENANCE: '1'
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      SHNIR_OLD: legacy
+      SHNIR_NEW: product
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Shnir
+          ref: cdb3ba18bc77a2ae24522a9b2268b4616ff817ed
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pin both Shnir trees before inserting the private example drivers
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          test "$(git -C product rev-parse HEAD)" = cdb3ba18bc77a2ae24522a9b2268b4616ff817ed
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = 0342014c95d45fe40544069989774586b957802b
+          git -C product worktree add --detach ../legacy HEAD
+          git -C product apply --index ../adapters/shnir/store.patch
+          tree=$(git -C product write-tree)
+          echo "Shnir tree $tree"
+          test "$tree" = 5a33e7a09d814050523474c4468c61615fc4af92
+          mkdir -p {legacy,product}/crates/shnir-ops/examples
+          cat adapters/shnir/{driver.rs,legacy.inc} > legacy/crates/shnir-ops/examples/shnir_lab.rs
+          cat adapters/shnir/{driver.rs,managed.inc} > product/crates/shnir-ops/examples/shnir_lab.rs
+          sha256sum adapters/shnir/* scripts/{test-shnir,shnir-lab}.mjs
+      - name: Build PSina and isolated Shnir executables for schemas 4 and 5
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --quiet --bin psina --example lab-cert
+          cargo build --manifest-path legacy/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
+          cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
+          cargo build --manifest-path product/Cargo.toml --locked --quiet -p shnir
+      - name: A13 migrate, verify raw and summary access, rotate credentials and roll back
+        run: |
+          node scripts/test-shnir.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const read=name=>JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,name),'utf8'));
+          const r=read('shnir.json'), m=read('maintenance-shnir.json');
+          assert.ok(r.commit===process.env.GITHUB_SHA && r.os===process.platform && r.A13.passed);
+          assert.ok(r.T131.history===r.T133.after && r.T133.ingest && r.T133.publish);
+          assert.deepEqual(r.T132.checks.map(x=>x.raw && x.direct && x.cli),[false,false,false,true]);
+          assert.ok(m.T155==='shnir' && m.commit===r.commit && m.newApproval && m.oldPeerDenied);
+          JS
+      - name: Shnir operations and storage regression
+        run: cargo test --manifest-path product/Cargo.toml --locked --quiet -p shnir-ops -p shnir-store
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A13-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/shnir.json
+            ${{ runner.temp }}/maintenance-shnir.json
+          if-no-files-found: error
