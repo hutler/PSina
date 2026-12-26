@@ -1,3 +1,5 @@
+mod adapter;
+mod adapter_tls;
 mod auth;
 mod config;
 mod database;

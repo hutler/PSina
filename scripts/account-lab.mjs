@@ -62,7 +62,7 @@ export function exchange(url, ca, method, headers = {}, body) {
   });
 }
 
-export async function withAccounts(test, {oidc=false,external=false}={}) {
+export async function withAccounts(test, {oidc=false,external=false,adapters=false}={}) {
   return withPostgres(async db => {
     const save = (name, data) => {
       const file = join(db.root, name);
@@ -83,6 +83,7 @@ export async function withAccounts(test, {oidc=false,external=false}={}) {
       database, listen:host+':0', server_name:host, ca_file:caFile,
       ...(oidc && {oidc_key_dir:keyDir}),
       ...(external && {external_dir:db.root}),
+      ...(adapters && {adapter_listen:host+':0',adapter_ca_file:join(tls,'adapter-ca.pem')}),
       factor_key_file:save('factor-key', randomBytes(32)),
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
     }));
@@ -96,7 +97,7 @@ export async function withAccounts(test, {oidc=false,external=false}={}) {
       return result.token;
     };
 
-    let base, stop, log = '';
+    let base, adapterBase, stop, log = '';
     async function restart() {
       if (stop) await stop();
       const child = spawn(service, ['serve', config, '--supervised'], { windowsHide:true });
@@ -133,9 +134,18 @@ export async function withAccounts(test, {oidc=false,external=false}={}) {
           reject(new Error('No account lab listener'));
         });
       });
-      const { listening } = parse(first);
+      const { listening, adapter_listening } = parse(first);
       if (!listening.startsWith(host+':') || !/^127\.0\.0\.[14]:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
       base = 'https://' + listening;
+      if (adapters) {
+        if (typeof adapter_listening !== 'string' || !adapter_listening.startsWith(host+':') ||
+            !/^127\.0\.0\.[14]:\d+$/.test(adapter_listening) || adapter_listening === listening) {
+          throw new Error('Unexpected adapter listener');
+        }
+        adapterBase = 'https://' + adapter_listening;
+      } else if (adapter_listening != null) {
+        throw new Error('Unexpected active adapter listener');
+      }
       const ready = await exchange(base + '/readyz', ca, 'GET');
       if (ready.status !== 200 || !parse(ready.raw).ready) throw new Error('Account lab is not ready');
       return base;
@@ -167,7 +177,8 @@ export async function withAccounts(test, {oidc=false,external=false}={}) {
     }
     try {
       await restart();
-      return await test({db, service, migration, get base() { return base; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
+      return await test({db, service, migration, get base() { return base; },
+        get adapterBase() { return adapterBase; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
     } finally {
       if (stop) await stop();
     }

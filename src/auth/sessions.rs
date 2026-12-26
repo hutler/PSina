@@ -130,6 +130,17 @@ impl Service {
         }
         let mut reply = Reply(json!({"ok":true}), None);
         match action {
+            "adapter" => {
+                let body = r.fields.to_string();
+                let row = tx
+                    .query_one(
+                        "SELECT psina.adapter_command($1,$2,$3::text::jsonb)::text",
+                        &[&id, &sid, &body],
+                    )
+                    .await?;
+                reply.0 = serde_json::from_str(row.get::<_, Option<&str>>(0).ok_or(Denied)?)
+                    .map_err(|_| Denied)?;
+            }
             "access" => reply.0 = access::execute(&tx, id, r, session.get(1)).await?,
             "external-approve" => {
                 let args: Vec<String> =

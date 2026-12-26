@@ -8,11 +8,22 @@ use rustls::{
     RootCertStore, ServerConfig,
     client::{WebPkiServerVerifier, danger::ServerCertVerifier},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+    server::{NoServerSessionStorage, WebPkiClientVerifier},
 };
-use std::{net::TcpListener, sync::Arc, time::Duration};
+use std::{net::TcpListener, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
-fn tls(cfg: &Server) -> Result<RustlsConfig, &'static str> {
+fn trust(path: &Path) -> Result<Arc<RootCertStore>, &'static str> {
+    let mut roots = RootCertStore::empty();
+    for ca in CertificateDer::pem_slice_iter(&local_file(path, false)?) {
+        roots
+            .add(ca.map_err(|_| "ca_invalid")?)
+            .map_err(|_| "ca_invalid")?;
+    }
+    Ok(Arc::new(roots))
+}
+
+fn tls(cfg: &Server, client_ca: Option<&Path>) -> Result<RustlsConfig, &'static str> {
     let chain = local_file(&cfg.certificate_file, false)?;
     let certs = CertificateDer::pem_slice_iter(&chain)
         .collect::<Result<Vec<_>, _>>()
@@ -21,27 +32,39 @@ fn tls(cfg: &Server) -> Result<RustlsConfig, &'static str> {
     let name = ServerName::try_from(cfg.server_name.as_str()).map_err(|_| "name_invalid")?;
     let key = PrivateKeyDer::from_pem_slice(&local_file(&cfg.private_key_file, true)?)
         .map_err(|_| "private_key_invalid")?;
-    let mut roots = RootCertStore::empty();
-    for ca in CertificateDer::pem_slice_iter(&local_file(&cfg.ca_file, false)?) {
-        roots
-            .add(ca.map_err(|_| "ca_invalid")?)
-            .map_err(|_| "ca_invalid")?;
-    }
     // Same explicitly selected backend as the M00 probes. Reassess the
     // service provider before deployment as part of the platform review.
     #[expect(deprecated, reason = "ring backend for the M01 platform matrix")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+    WebPkiServerVerifier::builder_with_provider(trust(&cfg.ca_file)?, provider.clone())
         .build()
         .map_err(|_| "ca_invalid")?
         .verify_server_cert(leaf, intermediates, &name, &[], UnixTime::now())
         .map_err(|_| "certificate_untrusted")?;
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "tls_unavailable")?
-        .with_no_client_auth()
+    let builder = ServerConfig::builder_with_provider(provider.clone());
+    let builder = if let Some(path) = client_ca {
+        let verifier = WebPkiClientVerifier::builder_with_provider(trust(path)?, provider)
+            .build()
+            .map_err(|_| "adapter_ca_invalid")?;
+        builder
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| "tls_unavailable")?
+            .with_client_cert_verifier(verifier)
+    } else {
+        builder
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "tls_unavailable")?
+            .with_no_client_auth()
+    };
+    let mut config = builder
         .with_single_cert(certs, key)
         .map_err(|_| "certificate_key_mismatch")?;
+    if client_ca.is_some() {
+        config.send_tls13_tickets = 0;
+        config.max_tls13_tickets = 0;
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        config.max_early_data_size = 0;
+    }
     Ok(RustlsConfig::from_config(Arc::new(config)))
 }
 
@@ -107,8 +130,17 @@ async fn shutdown(supervised: bool) {
 }
 
 pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
-    let tls = tls(&cfg)?;
+    let public_tls = tls(&cfg, None)?;
     let db = cfg.database.connect_as("psina_app")?;
+    let adapters = match (cfg.adapter_listen, cfg.adapter_ca_file.as_deref()) {
+        (None, None) => None,
+        (Some(addr), Some(ca)) => Some(crate::adapter_tls::Listener::bind(
+            addr,
+            tls(&cfg, Some(ca))?,
+            db.clone(),
+        )?),
+        _ => return Err("adapter_config_incomplete"),
+    };
     let app = Router::new()
         .route("/", get(|| async { Html(psina::LAB_PAGE) }))
         .route(
@@ -161,17 +193,30 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         app
     };
     let handle = axum_server::Handle::new();
-    let server = axum_server::from_tcp_rustls(listener, tls)
+    let adapter_handle = axum_server::Handle::new();
+    let server = axum_server::from_tcp_rustls(listener, public_tls)
         .map_err(|_| "listener_failed")?
         .handle(handle.clone())
         .http1_only();
+    let mut startup = serde_json::json!({"listening":addr});
+    if let Some(listener) = &adapters {
+        startup["adapter_listening"] = serde_json::json!(listener.addr);
+    }
+    let stop_adapters = adapter_handle.clone();
     tokio::spawn(async move {
         shutdown(supervised).await;
+        stop_adapters.graceful_shutdown(Some(Duration::from_secs(5)));
         handle.graceful_shutdown(Some(Duration::from_secs(5)));
     });
-    println!("{}", serde_json::json!({"listening":addr}));
-    server
-        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .await
+    println!("{startup}");
+    let public = server.serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>());
+    let private = async move {
+        if let Some(listener) = adapters {
+            listener.serve(adapter_handle).await?;
+        }
+        Ok(())
+    };
+    tokio::try_join!(public, private)
+        .map(|_| ())
         .map_err(|_| "serve_failed")
 }

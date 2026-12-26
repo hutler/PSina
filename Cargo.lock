@@ -2167,13 +2167,14 @@ dependencies = [
 
 [[package]]
 name = "psina"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
  "axum-server",
  "chrono",
  "data-encoding",
+ "hyper-util",
  "jsonschema",
  "jsonwebtoken",
  "openidconnect",

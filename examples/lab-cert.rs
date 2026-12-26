@@ -1,5 +1,7 @@
 //! Generate a private, ephemeral fixture in a new directory owned by the caller.
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+};
 use std::{fs::OpenOptions, io::Write, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signing = KeyPair::generate()?;
     save("ca.pem", ca.self_signed(&signing)?.pem())?;
     let issuer = Issuer::new(ca, signing);
-    let params = CertificateParams::new(
+    let mut params = CertificateParams::new(
         [
             "localhost",
             "127.0.0.1",
@@ -33,9 +35,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(String::from)
         .to_vec(),
     )?;
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let key = KeyPair::generate()?;
     save("cert.pem", params.signed_by(&key, &issuer)?.pem())?;
     save("key.pem", key.serialize_pem())?;
     save("other.pem", KeyPair::generate()?.serialize_pem())?;
+    let mut adapters = CertificateParams::new(Vec::<String>::new())?;
+    adapters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    adapters
+        .distinguished_name
+        .push(DnType::CommonName, "PSina disposable adapter CA");
+    let signing = KeyPair::generate()?;
+    save("adapter-ca.pem", adapters.self_signed(&signing)?.pem())?;
+    let issuer = Issuer::new(adapters, signing);
+    for name in ["a", "b", "c"] {
+        let mut leaf = CertificateParams::new(Vec::<String>::new())?;
+        // All three share the same subject. Only the exact leaf identifies a peer.
+        leaf.distinguished_name
+            .push(DnType::CommonName, "PSina test adapter");
+        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let key = KeyPair::generate()?;
+        save(
+            &format!("{name}-cert.pem"),
+            leaf.signed_by(&key, &issuer)?.pem(),
+        )?;
+        save(&format!("{name}-key.pem"), key.serialize_pem())?;
+    }
     Ok(())
 }

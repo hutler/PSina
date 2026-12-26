@@ -140,3 +140,12 @@ jobs:
         run: |
           node scripts/test-project-access.mjs
           git diff --exit-code
+      - name: M06 mTLS, isolated registrations, account links and adapter state
+        run: |
+          node scripts/test-mtls.mjs
+          node scripts/test-adapter-links.mjs
+          node --test scripts/test-adapter-client.mjs
+      - name: A06 delivery, lost receipt, revocation, reconciliation and rollback
+        run: |
+          node scripts/test-adapters.mjs
+          git diff --exit-code
