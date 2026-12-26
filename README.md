@@ -5,7 +5,7 @@
 
 PSina — самостоятельный сервер управления игровой студией. Здесь руководитель приглашает людей в проекты, согласует доступ к Lode, Smelter, POTaskUHA и Shnir, назначает ответственных за службы и контролирует поручения ИИ-агентам.
 
-**Этап M04.** Можно [запустить HTTPS-службу](docs/SERVER.md), [создать первого владельца](docs/ACCOUNTS.md) и [настроить единый вход](docs/OIDC.md) без Keycloak и почты. Эталонные веб-клиенты и CLI используют общий аккаунт PSina и отдельные сеансы. Можно [подключить внешние источники OIDC](docs/EXTERNAL.md) и задать правила для [команд](docs/DIRECTORY.md). Интеграции с реальными продуктами ещё в разработке. До пилота используйте только тестовые данные.
+**Этап M05.** Можно [запустить HTTPS-службу](docs/SERVER.md), [создать первого владельца](docs/ACCOUNTS.md) и [настроить единый вход](docs/OIDC.md) без Keycloak и почты. Эталонные веб-клиенты и CLI используют общий аккаунт PSina и отдельные сеансы. Можно [подключить внешние источники OIDC](docs/EXTERNAL.md) и задать правила для [команд](docs/DIRECTORY.md). Сервер поддерживает [версии профилей](docs/PROFILES.md), [заявки и согласования](docs/ACCESS.md) и [матрицу доступа](docs/MATRIX.md). Доставку назначений пока имитирует стенд. До пилота используйте только тестовые данные.
 
 | Документ | Что в нём искать |
 |---|---|
@@ -20,6 +20,7 @@ PSina — самостоятельный сервер управления иг�
 | [Сервер](docs/SERVER.md) | Настройка HTTPS, роли PostgreSQL, [миграции](docs/MIGRATIONS.md) и [права](docs/POLICY.md) |
 | [Единый вход](docs/OIDC.md) | Регистрация клиентов, вход через браузер и CLI, [смена ключей](docs/OIDC-KEYS.md) и проверка выхода |
 | [Внешние провайдеры](docs/EXTERNAL.md) | Проверка, привязка, обязательный вход, переход между источниками и защита аварийного входа |
+| [Доступ к проекту](docs/ACCESS.md) | Приглашения, отдельные согласования по установкам, отзыв, истечение и экспорт |
 | [Проверка комплекта](docs/BUNDLE.md) | Проверка подписи и содержимого до установки |
 | [Данные для миграции](docs/ADAPTER-BASELINE.md) | Синтетические наборы для Lode и POTaskUHA |
 
@@ -51,6 +52,10 @@ node scripts/test-directory.mjs
 node --test scripts/providers/test-external-lab.mjs
 node scripts/test-external-ui.mjs
 node scripts/test-external.mjs
+node scripts/test-profiles.mjs
+node scripts/test-access-lifecycle.mjs
+node scripts/test-matrix.mjs
+node scripts/test-project-access.mjs
 ```
 
 [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m00.yml) выполняет два чистых прогона на Windows Server 2022 и два на Ubuntu 24.04. Отдельная проверка читает [фиксированные ревизии](docs/COMPATIBILITY.md) соседних проектов без запуска их кода. [Стенд PostgreSQL](docs/POSTGRES-LAB.md) создаёт новую БД, записывает значение, перезапускает сервер и проверяет результат через новое подключение.

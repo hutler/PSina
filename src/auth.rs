@@ -16,6 +16,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, Config, Transaction};
 
+mod access;
 mod external;
 mod factor;
 pub(crate) mod recovery;
@@ -126,7 +127,7 @@ pub fn routes(
         .route("/account.css",get(||async {([("content-type","text/css; charset=utf-8"),("cache-control","no-store")],include_str!("../web/account.css"))}))
         .route("/external/callback/{provider}",get(external::callback))
         .route("/auth/{action}", post(handle))
-        .layer(DefaultBodyLimit::max(8192))
+        .layer(DefaultBodyLimit::max(65536))
         .with_state(Arc::new(Service {
             db,
             key, external_dir,
@@ -143,6 +144,7 @@ async fn handle(
 ) -> Response {
     let work = async {
         let _slot = service.slots.try_acquire().map_err(|_| Denied)?;
+        require(action == "access" || bytes.len() <= 8192)?;
         let req = Request {
             headers,
             peer: peer.ip().to_string(),

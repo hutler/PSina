@@ -131,3 +131,12 @@ jobs:
         run: |
           node scripts/test-external.mjs
           git diff --exit-code
+      - name: M05 profile snapshots, approvals, independent grants and scoped exports
+        run: |
+          node scripts/test-profiles.mjs
+          node scripts/test-access-lifecycle.mjs
+          node scripts/test-matrix.mjs
+      - name: A05 artist invitation, expiry, project exit and ownership transfer
+        run: |
+          node scripts/test-project-access.mjs
+          git diff --exit-code

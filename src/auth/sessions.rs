@@ -103,7 +103,7 @@ impl Service {
             reserve(db, login, r).await?;
         }
         let tx = db.transaction().await?;
-        if action == "unlink" {
+        if action == "unlink" || (action == "access" && r.fields["action"] == "exclude") {
             tx.batch_execute("SELECT pg_advisory_xact_lock(1347635534,4)")
                 .await?;
         } else {
@@ -124,12 +124,13 @@ impl Service {
         let sid: &str = session.get(0);
         if !matches!(
             action,
-            "sessions" | "logout" | "revoke" | "logout-all" | "reauth"
+            "sessions" | "logout" | "revoke" | "logout-all" | "reauth" | "access"
         ) {
             require(session.get(1))?;
         }
         let mut reply = Reply(json!({"ok":true}), None);
         match action {
+            "access" => reply.0 = access::execute(&tx, id, r, session.get(1)).await?,
             "external-approve" => {
                 let args: Vec<String> =
                     serde_json::from_value(r.fields["args"].clone()).map_err(|_| Denied)?;
