@@ -51,7 +51,7 @@
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Command "$cd = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=5' | Where-Object VolumeName -eq 'PSINA09'); if ($cd.Count -ne 1) {exit 1}; &amp; ($cd[0].DeviceID+'\windows-guest.ps1') -Mode Prepare"</Path>
+          <Path>cmd.exe /c echo A09 specialize&gt;COM1 &amp; mkdir C:\Windows\Setup\Scripts &amp; for %i in (D E F G H) do if exist %i:\A09.cmd copy /y %i:\A09.cmd C:\Windows\Setup\Scripts\SetupComplete.cmd</Path>
           <WillReboot>Never</WillReboot>
         </RunSynchronousCommand>
       </RunSynchronous>

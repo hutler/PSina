@@ -31,6 +31,7 @@ const {beforeBootSha256,afterBootSha256}=guest;
 if(beforeBootSha256===afterBootSha256 || ![beforeBootSha256,afterBootSha256,imageSha256]
   .every(s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s)))throw Error('invalid_digests');
 const text=JSON.stringify({...required,beforeBootSha256,afterBootSha256,repeatedPlan:[],
-  guest:'Windows Server 2022 Standard Evaluation Core x64',imageSha256,network:'loopback_only',engine});
+  guest:'Windows Server 2022 Standard Evaluation Core x64',imageSha256,network:'loopback_only',engine,
+  runtimeInstalled:records.includes('A09 runtime-installed')});
 writeFileSync(destination,text+'\n',{flag:'wx'});
 console.log(text);

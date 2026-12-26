@@ -33,19 +33,14 @@ $mayStop = $false
 try {
     if ($Mode -eq 'Prepare') {
         try {Send-Record 'prepare'} catch {}
-        # The specialize pass installs only the SYSTEM launch hook. Do not
-        # restart during SetupComplete or run the installer in Windows PE.
+        # SetupComplete stages the medium and schedules a separate SYSTEM job.
         New-Item -ItemType Directory -Path $stage | Out-Null
         & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
         if ($LASTEXITCODE) {throw 'stage_acl'}
         Copy-Item -LiteralPath $PSCommandPath -Destination "$stage\windows-guest.ps1"
         & tar.exe -xf (Join-Path $PSScriptRoot 'stage.tar') -C $stage
         if ($LASTEXITCODE) {throw 'stage_copy'}
-        $scripts = 'C:\Windows\Setup\Scripts'
-        New-Item -Path $scripts -ItemType Directory -Force | Out-Null
-        $cmd = '@echo off' + [Environment]::NewLine +
-            'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Stage\windows-guest.ps1 -Mode Schedule'
-        [IO.File]::WriteAllText("$scripts\SetupComplete.cmd",$cmd+[Environment]::NewLine,[Text.Encoding]::ASCII)
+        & "$stage\windows-guest.ps1" -Mode Schedule
         return
     }
     if ($Mode -eq 'Schedule') {
@@ -81,6 +76,15 @@ try {
     if ($before) {
         $phase = 'before-boot'
         Send-Record $phase
+        $failure = 'runtime'
+        $needed = Get-Content -LiteralPath "$stage\runtime.txt" | Where-Object {
+            $_ -cmatch '^(vcruntime|msvcp|concrt)14[a-z0-9_]*\.dll$' -and !(Test-Path -LiteralPath "$env:SystemRoot\System32\$_")
+        }
+        if ($needed) {
+            $proc = Start-Process -FilePath "$stage\vc_redist.x64.exe" -ArgumentList '/install','/quiet','/norestart' -WindowStyle Hidden -PassThru -Wait
+            if ($proc.ExitCode -notin @(0,3010)) {throw 'runtime'}
+            Send-Record 'runtime-installed'
+        }
         $failure = 'fixture'
         & "$stage\lab-cert.exe" "$stage\tls"
         if ($LASTEXITCODE) {throw 'certificate'}

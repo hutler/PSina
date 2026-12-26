@@ -18,6 +18,7 @@ awk -v sha="$NODE_SHA256" '$2=="win-x64/node.exe" && $1==sha {ok=1} END{exit !ok
 get "https://nodejs.org/dist/$NODE_VERSION/win-x64/node.exe" -o "$stage/node.exe"
 echo "$NODE_SHA256  $stage/node.exe" | sha256sum --strict -c -
 node scripts/reboot/windows-media.mjs "$vm"
+touch "$stage/runtime.txt"
 for dir in "$stage" "$stage/delivery/bin" "$stage/delivery/postgres/bin"; do
   # Surface CRT dependencies before boot. An application-local DLL is available
   # to the executable even on a fresh Server Core installation.
@@ -27,11 +28,17 @@ for dir in "$stage" "$stage/delivery/bin" "$stage/delivery/postgres/bin"; do
     [[ $dll =~ ^[a-z0-9_]+\.dll$ ]]
     if [[ -z $(find "$dir" -maxdepth 1 -iname "$dll") ]]; then
       echo "Windows guest may require system runtime $dll for $(basename "$dir")"
+      echo "$dll" >> "$stage/runtime.txt"
     else
       echo "Application-local runtime: $dll"
     fi
   done
 done
+if [[ -s $stage/runtime.txt ]]; then
+  [[ $RUNTIME_SHA256 =~ ^[0-9a-f]{64}$ ]]
+  get https://aka.ms/vs/17/release/vc_redist.x64.exe -o "$stage/vc_redist.x64.exe"
+  echo "$RUNTIME_SHA256  $stage/vc_redist.x64.exe" | sha256sum --strict -c -
+fi
 tar -cf "$vm/seed/stage.tar" -C "$stage" .
 genisoimage -quiet -rock -joliet -volid PSINA09 -output "$vm/seed.iso" "$vm/seed"
 rm -- "$vm/seed/Autounattend.xml" "$vm/seed/stage.tar"
@@ -50,7 +57,7 @@ if [[ -r /dev/kvm && -w /dev/kvm ]]; then
   engine=kvm
   accel=(-accel kvm -cpu host)
   limit=30m
-  observe_by=540
+  observe_by=720
 else
   engine=tcg
   accel=(-accel tcg,thread=multi -cpu max)
@@ -65,7 +72,7 @@ serial=$(cat "$vm/serial")
 rc=0
 timeout --kill-after=30s "$limit" qemu-system-x86_64 \
   -machine pc "${accel[@]}" -m 4096 -smp 2,sockets=1,cores=2 \
-  -nic none -monitor none -display none -serial file:"$vm/evidence.serial" \
+  -nic none -monitor unix:"$vm/console",server=on,wait=off -display none -serial file:"$vm/evidence.serial" \
   -smbios type=1,manufacturer=PSina,product=A09-QEMU,serial="$serial" \
   -rtc base=localtime -boot order=c,once=d \
   -drive file="$vm/os.qcow2",if=ide,index=0,format=qcow2,discard=unmap \
@@ -77,12 +84,32 @@ previous=none
 while kill -0 "$pid" 2>/dev/null; do
   sleep 15
   kill -0 "$pid" 2>/dev/null || break
-  state=$(grep -aoE '^A09 (prepare|schedule|observe|before-boot|awaiting-reboot|after-boot|report|failed)' "$vm/evidence.serial" | tail -1 || true)
+  state=$(grep -aoE '^A09 (specialize|setupcomplete|prepare|schedule|observe|before-boot|runtime-installed|awaiting-reboot|after-boot|report|failed)' "$vm/evidence.serial" | tail -1 || true)
   state=${state:-setup}
   elapsed=$((SECONDS-start))
   if [[ $state != "$previous" || $((elapsed/15%8)) == 0 ]]; then
     echo "guest=$state elapsed=${elapsed}s diskMiB=$(du -m "$vm/os.qcow2" | cut -f1) serialBytes=$(stat -c %s "$vm/evidence.serial")"
     previous=$state
+    if ! grep -aq '^A09 before-boot' "$vm/evidence.serial"; then
+      # Only classify static setup UI states. Never emit the OCR text or screen.
+      python3 - "$vm" <<'PY' || true
+import os, socket, subprocess, sys, time
+vm=sys.argv[1]
+path=vm+'/setup.ppm'
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(4)
+    s.connect(vm+'/console')
+    s.sendall(('screendump '+path+'\n').encode())
+    time.sleep(1)
+if os.path.exists(path):
+    text=subprocess.run(['tesseract',path,'stdout','--psm','11'],capture_output=True,timeout=10).stdout.lower()
+    os.unlink(path)
+    for label in ('unattend','answer file','failed','error','setup','windows','partition','language',
+                  'getting ready','specialize','password','administrator','restart','unexpected',
+                  'boot','driver','disk','license','install','product key','cannot','could not','ctrl'):
+        if label.encode() in text: print('Setup screen:',label)
+PY
+    fi
   fi
   if [[ $state == 'A09 failed' ]] ||
     { ((elapsed >= observe_by)) && ! grep -aq '^A09 before-boot' "$vm/evidence.serial"; }; then

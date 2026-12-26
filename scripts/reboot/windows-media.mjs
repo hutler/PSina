@@ -45,6 +45,13 @@ copy('scripts/test-install.mjs',join(stage,'test-install.mjs'));
 save(join(stage,'runner-only'),'');
 const serial='A09-'+randomBytes(12).toString('hex');
 save(join(vm,'serial'),serial);
+save(join(seed,'A09.cmd'),[
+  '@echo off',
+  'echo A09 setupcomplete>COM1',
+  'for %%i in (D E F G H) do if exist %%i:\\windows-guest.ps1 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File %%i:\\windows-guest.ps1 -Mode Prepare',
+  'if not exist C:\\Stage\\windows-guest.ps1 echo A09 failed prepare>COM1',
+  'exit /b 0',''
+].join('\r\n'));
 const template=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 save(join(seed,'windows-guest.ps1'),template('windows-guest.ps1').replace('@@SERIAL@@',serial));
 save(join(seed,'Autounattend.xml'),template('windows-unattend.xml')

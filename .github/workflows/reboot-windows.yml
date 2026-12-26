@@ -4,7 +4,7 @@ on:
     inputs:
       authorized:
         type: boolean
-        description: I have registered with Microsoft and authorize use of Windows Server 2022 Evaluation under its terms
+        description: I registered with Microsoft and accept Windows Server 2022 Evaluation and VC++ x64 Redistributable terms for this VM
         required: true
         default: false
   push:
@@ -26,6 +26,7 @@ jobs:
       digest: ${{ steps.package.outputs.artifact-digest }}
       node_version: ${{ steps.build.outputs.node_version }}
       node_sha256: ${{ steps.build.outputs.node_sha256 }}
+      runtime_sha256: ${{ steps.build.outputs.runtime_sha256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -45,6 +46,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $runtime = Join-Path $env:RUNNER_TEMP 'vc_redist.x64.exe'
+          Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $runtime
+          $sig = Get-AuthenticodeSignature -LiteralPath $runtime
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+            throw 'Unexpected runtime signer'
+          }
+          "runtime_sha256=$((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Remove-Item -LiteralPath $runtime
           cargo fetch --locked
           npm ci --no-audit --no-fund --ignore-scripts
           # Keep MSVC's static CRT confined to the target, not host proc macros.
@@ -114,13 +123,14 @@ jobs:
       - name: Prepare the locked Windows dependencies on Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage acl binutils
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage acl binutils tesseract-ocr tesseract-ocr-eng
           npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund
       - name: Install Windows Server Core and observe a real offline reboot inside QEMU
         env:
           AUTHORIZED: 'true'
           NODE_VERSION: ${{ needs.build.outputs.node_version }}
           NODE_SHA256: ${{ needs.build.outputs.node_sha256 }}
+          RUNTIME_SHA256: ${{ needs.build.outputs.runtime_sha256 }}
         run: bash scripts/reboot/windows-run.sh
       - name: Publish only sanitized reboot evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
