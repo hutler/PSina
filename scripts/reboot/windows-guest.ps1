@@ -27,13 +27,24 @@ $mayStop = $false
 try {
     if ($env:SystemRoot -ine 'C:\Windows' -or ![Environment]::Is64BitProcess -or
         ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {throw 'identity'}
-    # Read the kernel's SMBIOS mirror. The CIM provider may have no product
-    # instance yet when Windows runs SetupComplete for the first time.
-    $failure = 'smbios'
-    $bios = Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS'
-    if ($bios.SystemManufacturer -cne 'PSina' -or $bios.SystemProductName -cne $expected) {
-        throw 'wrong_machine'
+    # This CD and the script are generated together in a fresh private
+    # directory on Linux. Only a VM booted with this read-only CD can run
+    # the observer. Do not rely on Windows exposing optional DMI fields.
+    $failure = 'medium'
+    $found = $false
+    for ($i=0; $i -lt 12 -and !$found; $i++) {
+        foreach ($letter in 'D','E','F','G','H') {
+            $drive = [IO.DriveInfo]::new($letter)
+            if ($drive.DriveType -ne [IO.DriveType]::CDRom -or !$drive.IsReady) {continue}
+            $marker = $drive.RootDirectory.FullName + 'VMID.TXT'
+            if ($drive.VolumeLabel -eq 'PSINA09' -and [IO.File]::Exists($marker) -and
+                [IO.File]::ReadAllText($marker) -ceq "$uuid $expected") { $found = $true; break }
+        }
+        if (!$found) {Start-Sleep -Seconds 3}
     }
+    if (!$found) {throw 'wrong_medium'}
+    $failure = 'hostname'
+    if ($env:COMPUTERNAME -ine 'PSINA-A09') {throw 'wrong_machine'}
     $failure = 'setup'
     if ($Mode -eq 'Prepare') {
         try {Send-Record 'prepare'} catch {}

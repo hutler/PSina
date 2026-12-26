@@ -46,6 +46,7 @@ save(join(stage,'runner-only'),'');
 const serial='A09-'+randomBytes(12).toString('hex');
 const uuid=randomUUID();
 save(join(vm,'uuid'),uuid);
+save(join(seed,'VMID.TXT'),uuid+' '+serial);
 save(join(vm,'serial'),serial);
 save(join(seed,'A09.cmd'),[
   '@echo off',
