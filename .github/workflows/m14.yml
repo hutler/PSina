@@ -58,7 +58,8 @@ jobs:
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter
       - name: Exercise Smelter server regressions and prepare the native fixture test
         working-directory: product
-        run: cargo test --locked -p smelter --bin smelter server::
+        run: |
+          cargo test --locked -p smelter --bin smelter server::
       - name: A14 project roles, streams, exact channel packages and recovery
         run: node scripts/test-smelter.mjs
       - name: Keep receipts and version evidence
