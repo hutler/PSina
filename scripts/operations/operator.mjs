@@ -5,6 +5,7 @@ import {lstatSync,readFileSync,writeFileSync,renameSync,openSync,closeSync,fsync
 import {dirname,join,isAbsolute,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {Client} from 'pg';
+import {setTimeout as delay} from 'node:timers/promises';
 
 export class Refusal extends Error {}
 export function requireState(ok,code){if(!ok)throw new Refusal(code)}
@@ -54,8 +55,12 @@ export async function connect(profile){
 export async function fence(db){
   // The target is a dedicated cluster. All writer processes must already have been stopped.
   await db.query('ALTER ROLE psina_app NOLOGIN');
-  const result=await db.query("SELECT FROM pg_stat_activity WHERE usename IN ('psina_app','psina_migrator')");
-  requireState(!result.rowCount,'writers_still_connected');
+  for(let attempt=0;attempt<30;attempt++){
+    const result=await db.query("SELECT FROM pg_stat_activity WHERE usename IN ('psina_app','psina_migrator')");
+    if(!result.rowCount)return;
+    await delay(100);
+  }
+  throw new Refusal('writers_still_connected');
 }
 export async function transaction(db,fn,readOnly=false){
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ'+(readOnly?' READ ONLY':''));
