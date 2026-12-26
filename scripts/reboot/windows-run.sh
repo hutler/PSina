@@ -74,7 +74,7 @@ uuid=$(cat "$vm/uuid")
 rc=0
 timeout --kill-after=30s "$limit" qemu-system-x86_64 \
   -machine pc "${accel[@]}" -m 4096 -smp 2,sockets=1,cores=2 \
-  -nic none -monitor unix:"$vm/console",server=on,wait=off -display none -serial file:"$vm/evidence.serial" \
+  -nic none -monitor none -display none -serial file:"$vm/evidence.serial" \
   -uuid "$uuid" -smbios type=1,manufacturer=PSina,product="$serial",serial="$serial" \
   -rtc base=localtime -boot order=c,once=d \
   -drive file="$vm/os.qcow2",if=ide,index=0,format=qcow2,discard=unmap \
@@ -92,26 +92,6 @@ while kill -0 "$pid" 2>/dev/null; do
   if [[ $state != "$previous" || $((elapsed/15%8)) == 0 ]]; then
     echo "guest=$state elapsed=${elapsed}s diskMiB=$(du -m "$vm/os.qcow2" | cut -f1) serialBytes=$(stat -c %s "$vm/evidence.serial")"
     previous=$state
-    if ! grep -aq '^A09 before-boot' "$vm/evidence.serial"; then
-      # Only classify static setup UI states. Never emit the OCR text or screen.
-      python3 - "$vm" <<'PY' || true
-import os, socket, subprocess, sys, time
-vm=sys.argv[1]
-path=vm+'/setup.ppm'
-with socket.socket(socket.AF_UNIX) as s:
-    s.settimeout(4)
-    s.connect(vm+'/console')
-    s.sendall(('screendump '+path+'\n').encode())
-    time.sleep(1)
-if os.path.exists(path):
-    text=subprocess.run(['tesseract',path,'stdout','--psm','11'],capture_output=True,timeout=10).stdout.lower()
-    os.unlink(path)
-    for label in ('unattend','answer file','failed','error','setup','windows','partition','language',
-                  'getting ready','specialize','password','administrator','restart','unexpected',
-                  'boot','driver','disk','license','install','product key','cannot','could not','ctrl'):
-        if label.encode() in text: print('Setup screen:',label)
-PY
-    fi
   fi
   if [[ $state == 'A09 failed' ]] ||
     { ((elapsed >= observe_by)) && ! grep -aq '^A09 before-boot' "$vm/evidence.serial"; }; then

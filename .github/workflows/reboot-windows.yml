@@ -7,18 +7,13 @@ on:
         description: I registered with Microsoft and accept Windows Server 2022 Evaluation and VC++ x64 Redistributable terms for this VM
         required: true
         default: false
-  push:
-    branches: ['a09/windows']
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.authorized == true) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/a09/windows' &&
-      github.repository == 'hutler/PSina' && github.actor == 'hutler')
+    if: inputs.authorized == true
     runs-on: windows-2022
     timeout-minutes: 30
     outputs:
@@ -123,7 +118,7 @@ jobs:
       - name: Prepare the locked Windows dependencies on Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage acl binutils tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage acl binutils
           npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund
       - name: Install Windows Server Core and observe a real offline reboot inside QEMU
         env:
