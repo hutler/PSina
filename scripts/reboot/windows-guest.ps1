@@ -1,0 +1,117 @@
+# Windows PowerShell 5.1. This file is inert until the per-VM serial is rendered.
+param([ValidateSet('Prepare','Schedule','Observe')][string]$Mode = 'Observe')
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$expected = '@@SERIAL@@'
+$machine = Get-CimInstance Win32_ComputerSystemProduct
+if ($expected -cnotmatch '^A09-[a-f0-9]{24}$' -or
+    $machine.Vendor -cne 'PSina' -or $machine.Name -cne 'A09-QEMU' -or
+    $machine.IdentifyingNumber -cne $expected -or
+    ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem -or
+    $env:SystemRoot -ine 'C:\Windows' -or ![Environment]::Is64BitProcess) {
+    throw 'not_the_disposable_guest'
+}
+$stage = 'C:\Stage'
+$task = 'PSina-A09'
+function Send-Record([string]$Message) {
+    $serial = [IO.Ports.SerialPort]::new('COM1',115200)
+    try {
+        $serial.WriteTimeout = 5000
+        $serial.Open()
+        $serial.WriteLine("A09 $Message")
+        $serial.BaseStream.Flush()
+        Start-Sleep -Milliseconds 250
+    } finally { $serial.Dispose() }
+}
+function Stop-Guest([string]$Action) {
+    if ($Action -notin @('/r','/s')) {throw 'invalid_power_action'}
+    & C:\Windows\System32\shutdown.exe $Action /t 5 /f
+    if ($LASTEXITCODE) {throw 'guest_shutdown_failed'}
+}
+$failure = 'setup'
+$mayStop = $false
+try {
+    if ($Mode -eq 'Prepare') {
+        try {Send-Record 'prepare'} catch {}
+        # The specialize pass installs only the SYSTEM launch hook. Do not
+        # restart during SetupComplete or run the installer in Windows PE.
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+        if ($LASTEXITCODE) {throw 'stage_acl'}
+        Copy-Item -LiteralPath $PSCommandPath -Destination "$stage\windows-guest.ps1"
+        & tar.exe -xf (Join-Path $PSScriptRoot 'stage.tar') -C $stage
+        if ($LASTEXITCODE) {throw 'stage_copy'}
+        $scripts = 'C:\Windows\Setup\Scripts'
+        New-Item -Path $scripts -ItemType Directory -Force | Out-Null
+        $cmd = '@echo off' + [Environment]::NewLine +
+            'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Stage\windows-guest.ps1 -Mode Schedule'
+        [IO.File]::WriteAllText("$scripts\SetupComplete.cmd",$cmd+[Environment]::NewLine,[Text.Encoding]::ASCII)
+        return
+    }
+    if ($Mode -eq 'Schedule') {
+        Send-Record 'schedule'
+        $failure = 'schedule'
+        $run = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Stage\windows-guest.ps1 -Mode Observe'
+        & schtasks.exe /Create /SC ONSTART /TN $task /TR $run /RU SYSTEM /RL HIGHEST
+        if ($LASTEXITCODE) {throw 'schedule'}
+        & schtasks.exe /Run /TN $task
+        if ($LASTEXITCODE) {throw 'launch'}
+        return
+    }
+    $failure = 'setup_timeout'
+    Send-Record 'observe'
+    $until = [DateTime]::UtcNow.AddMinutes(15)
+    do {
+        if ([DateTime]::UtcNow -gt $until) {throw 'setup_timeout'}
+        Start-Sleep -Seconds 5
+        $setup = Get-ItemProperty 'HKLM:\SYSTEM\Setup'
+    } while ($setup.SystemSetupInProgress -or $setup.OOBEInProgress)
+    $mayStop = $true
+    $failure = 'guest_environment'
+    $os = Get-CimInstance Win32_OperatingSystem
+    $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    if ($os.BuildNumber -ne '20348' -or $os.ProductType -ne 3 -or
+        $version.InstallationType -ne 'Server Core' -or $version.EditionID -ne 'ServerStandardEval' -or
+        @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True').Count -ne 0) {
+        throw 'wrong_guest'
+    }
+    Set-Location -LiteralPath $stage
+    $marker = "$stage\awaiting-reboot"
+    $before = !(Test-Path -LiteralPath $marker)
+    if ($before) {
+        $phase = 'before-boot'
+        Send-Record $phase
+        $failure = 'fixture'
+        & "$stage\lab-cert.exe" "$stage\tls"
+        if ($LASTEXITCODE) {throw 'certificate'}
+        & icacls.exe "$stage\tls\key.pem" /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+        if ($LASTEXITCODE) {throw 'tls_acl'}
+    } else {
+        $phase = 'after-boot'
+        Send-Record $phase
+    }
+    $failure = $phase
+    $log = "$stage\$phase.log"
+    & "$stage\node.exe" "$stage\test-install.mjs" $stage --disposable-github-vm $phase > $log
+    if ($LASTEXITCODE) {
+        $last = Get-Content -LiteralPath $log -Tail 1
+        if ($last -cmatch '"failure":"([a-z0-9_]{1,112})"') { $failure = $Matches[1] }
+        throw 'phase_failed'
+    }
+    if ($before) {
+        $failure = 'restart'
+        New-Item -ItemType File -Path $marker | Out-Null
+        Send-Record 'awaiting-reboot'
+        Stop-Guest '/r'
+    } else {
+        $failure = 'report'
+        $report = [IO.File]::ReadAllText("$stage\evidence\report.json")
+        if ($report.Length -gt 4096 -or $report -match '[\r\n]') {throw 'report'}
+        Send-Record "report $report"
+        Stop-Guest '/s'
+    }
+} catch {
+    Send-Record "failed $failure"
+    if ($mayStop) { Stop-Guest '/s' }
+    exit 1
+}

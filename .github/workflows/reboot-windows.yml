@@ -1,0 +1,132 @@
+name: PSina offline Windows guest reboot
+on:
+  workflow_dispatch:
+    inputs:
+      authorized:
+        type: boolean
+        description: I have registered with Microsoft and authorize use of Windows Server 2022 Evaluation under its terms
+        required: true
+        default: false
+  push:
+    branches: ['a09/windows']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.authorized == true) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/a09/windows' &&
+      github.repository == 'hutler/PSina' && github.actor == 'hutler')
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      transfer: ${{ steps.package.outputs.artifact-id }}
+      digest: ${{ steps.package.outputs.artifact-digest }}
+      node_version: ${{ steps.build.outputs.node_version }}
+      node_sha256: ${{ steps.build.outputs.node_sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - id: build
+        name: Build and verify Windows delivery with the M09 packager
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fetch --locked
+          npm ci --no-audit --no-fund --ignore-scripts
+          # Keep MSVC's static CRT confined to the target, not host proc macros.
+          cargo build --frozen --quiet --target x86_64-pc-windows-msvc --bin psina --example lab-cert
+          $bin = 'target\x86_64-pc-windows-msvc\debug'
+          New-Item 'target\debug' -ItemType Directory -Force | Out-Null
+          Copy-Item -LiteralPath "$bin\psina.exe" -Destination 'target\debug\psina.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'a09-transfer'
+          node scripts/bundle/build.mjs $out
+          Copy-Item -LiteralPath "$bin\examples\lab-cert.exe" -Destination $out
+          $node = (Get-Command node.exe).Source
+          "node_version=$(& $node --version)" >> $env:GITHUB_OUTPUT
+          "node_sha256=$((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - id: package
+        name: Transfer the signed subset without PostgreSQL binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: a09-transfer-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/a09-transfer/delivery
+            !${{ runner.temp }}/a09-transfer/delivery/postgres/**
+            ${{ runner.temp }}/a09-transfer/trusted/release.spki.der
+            ${{ runner.temp }}/a09-transfer/lab-cert.exe
+
+  guest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 175
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Fetch and authenticate the temporary subset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.transfer }}
+          SHA256: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $ARTIFACT_ID =~ ^[0-9]+$ && $SHA256 =~ ^[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          umask 077
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > a09-transfer.zip
+          echo "$SHA256  a09-transfer.zip" | sha256sum --strict -c -
+          unzip -q a09-transfer.zip -d a09-transfer
+          test ! -e a09-transfer/delivery/postgres
+      - name: Delete the temporary artifact even if retrieval failed
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.transfer }}
+        run: |
+          [[ $ARTIFACT_ID =~ ^[0-9]+$ ]]
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare the locked Windows dependencies on Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage acl binutils
+          npm ci --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund
+      - name: Install Windows Server Core and observe a real offline reboot inside QEMU
+        env:
+          AUTHORIZED: 'true'
+          NODE_VERSION: ${{ needs.build.outputs.node_version }}
+          NODE_SHA256: ${{ needs.build.outputs.node_sha256 }}
+        run: bash scripts/reboot/windows-run.sh
+      - name: Publish only sanitized reboot evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: A09-reboot-windows-2022
+          path: ${{ runner.temp }}/a09-windows-report.json
+          if-no-files-found: error
+      - name: Remove local transfer copies
+        if: always()
+        run: |
+          [[ $RUNNER_TEMP == /* && $RUNNER_TEMP != / ]]
+          rm -rf -- "$RUNNER_TEMP/a09-transfer" "$RUNNER_TEMP/a09-transfer.zip"
