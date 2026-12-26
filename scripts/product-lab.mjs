@@ -1,4 +1,4 @@
-// Shared PSina side of the M10, M11 and M12 integration tests.
+// Shared PSina side of the M10–M15 integration tests.
 // The product owns its local authentication, principal IDs, ACL and writes.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -79,8 +79,10 @@ export function withProduct(test,{pilot=false}={}) {
       assert.equal(typeof local_id,'string','Preserve exact local IDs');
       const {fingerprint} = peer(lab,peerName);
       targets = targets.map(({object_type,object_id,operation}) => ({object_type,object_id,operation}));
-      const transport = createTransport({origin:lab.adapterBase,installation,ca,
+      const channel = peerName => createTransport({origin:lab.adapterBase,installation,ca,
         cert:tls(peerName+'-cert'),key:tls(peerName+'-key')});
+      let transport = channel(peerName);
+      function replaceTransport(name) { transport = channel(name); }
       let stopped = false;
       async function send(body) {
         if (stopped) throw new Error('Adapter stopped');
@@ -200,12 +202,17 @@ export function withProduct(test,{pilot=false}={}) {
         assert.ok(applied.every(r => r.status==='confirmed'));
         return applied;
       }
-      async function revoke(t) {
+      async function clearExpired() {
+        const {rights}=await matrix();
+        assert.ok(!rights.some(r=>r.installation_id===installation || [...issued.values()].includes(r.request_id)));
+        issued.clear();
+      }
+      async function revoke(t,{offline=false}={}) {
         const target = known(t), id = issued.get(target);
         const row = (await matrix()).requests.find(r => r.id===id);
         assert.ok(row && row.installation_id===installation && row.status==='confirmed');
         await access(owner,'revoke',{id,expected:row.version});
-        await sync();
+        if(!offline) await sync();
         issued.delete(target);
         assert.ok(!(await matrix()).rights.some(r => r.request_id===id));
       }
@@ -231,7 +238,7 @@ export function withProduct(test,{pilot=false}={}) {
         return !stopped && current===client && result.allowed===true &&
           result.sequence===sequence && result.generation===generation;
       }
-      const site = {issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,
+      const site = {kind,peerName,replaceTransport,clearExpired,issuer,ca,clientId,clientSecret,redirectUri,rp,authorize,login,send,
         get client() { return client; },stopAdapter,startAdapter,
         installation,subject,project,local_id,local_project,targets,link_id:linked.link_id,
         check,status,sync,setMode,grant,revoke,exclude,links,
@@ -245,5 +252,5 @@ export function withProduct(test,{pilot=false}={}) {
     } finally {
       for (const site of sites) site.stopAdapter();
     }
-  },{adapters:true,oidc:true,external:pilot,stablePorts:pilot});
+  },{adapters:true,oidc:true,external:pilot,stablePorts:pilot||process.env.PSINA_MAINTENANCE==='1'});
 }

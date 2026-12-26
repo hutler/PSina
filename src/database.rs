@@ -36,6 +36,8 @@ const SCRIPTS: &[&str] = &[
     include_str!("../migrations/032_agent_scope.sql"),
     include_str!("../migrations/033_renew_team.sql"),
     include_str!("../migrations/034_interval_scope.sql"),
+    include_str!("../migrations/035_product_scopes.sql"),
+    include_str!("../migrations/036_operations.sql"),
 ];
 
 pub async fn open(db: &Config) -> Result<Client, tokio_postgres::Error> {

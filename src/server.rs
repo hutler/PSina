@@ -162,6 +162,7 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         (Some(addr), Some(ca)) => Some(crate::adapter_tls::Listener::bind(
             addr,
             tls(&cfg, Some(ca))?,
+            cfg.time_reference_file.clone(),
             db.clone(),
         )?),
         _ => return Err("adapter_config_incomplete"),
@@ -217,6 +218,7 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         }
         app
     };
+    let app = crate::clock::guard(app, cfg.time_reference_file);
     let handle = axum_server::Handle::new();
     let adapter_handle = axum_server::Handle::new();
     let server = axum_server::from_tcp_rustls(listener, public_tls)

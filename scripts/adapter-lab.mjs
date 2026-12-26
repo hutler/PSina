@@ -10,7 +10,7 @@ import {peer} from './mtls.mjs';
 import {createClient} from '../examples/oidc/client.mjs';
 import {Adapter,createTransport} from '../examples/adapter/client.mjs';
 
-export const withAdapters = (test,{smelter=false}={}) => withAccounts(async lab => {
+export const withAdapters = (test,{smelter=false,stablePorts=false}={}) => withAccounts(async lab => {
   const {db,command,ca,base} = lab;
   const owner = await enroll(lab,null,'owner');
   const artist = await enroll(lab,owner,'artist');
@@ -124,4 +124,4 @@ export const withAdapters = (test,{smelter=false}={}) => withAccounts(async lab 
   } finally {
     for (const sim of instances) sim.client.close();
   }
-},{adapters:true,oidc:true});
+},{adapters:true,oidc:true,stablePorts});

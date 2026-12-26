@@ -39,6 +39,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = KeyPair::generate()?;
     save("cert.pem", params.signed_by(&key, &issuer)?.pem())?;
     save("key.pem", key.serialize_pem())?;
+    let next = KeyPair::generate()?;
+    save("next-cert.pem", params.signed_by(&next, &issuer)?.pem())?;
+    save("next-key.pem", next.serialize_pem())?;
     save("other.pem", KeyPair::generate()?.serialize_pem())?;
     let mut adapters = CertificateParams::new(Vec::<String>::new())?;
     adapters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -48,9 +51,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signing = KeyPair::generate()?;
     save("adapter-ca.pem", adapters.self_signed(&signing)?.pem())?;
     let issuer = Issuer::new(adapters, signing);
-    for name in ["a", "b", "c"] {
+    for name in ["a", "b", "c", "d"] {
         let mut leaf = CertificateParams::new(Vec::<String>::new())?;
-        // All three share the same subject. Only the exact leaf identifies a peer.
+        // All peers share the same subject. Only the exact leaf identifies a peer.
         leaf.distinguished_name
             .push(DnType::CommonName, "PSina test adapter");
         leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];

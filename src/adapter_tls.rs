@@ -79,12 +79,18 @@ impl Accept<TcpStream, Router> for Authenticate {
 pub struct Listener {
     pub addr: SocketAddr,
     socket: TcpListener,
+    clock: Option<std::path::PathBuf>,
     config: RustlsConfig,
     db: Config,
 }
 
 impl Listener {
-    pub fn bind(addr: SocketAddr, config: RustlsConfig, db: Config) -> Result<Self, &'static str> {
+    pub fn bind(
+        addr: SocketAddr,
+        config: RustlsConfig,
+        clock: Option<std::path::PathBuf>,
+        db: Config,
+    ) -> Result<Self, &'static str> {
         let socket = TcpListener::bind(addr).map_err(|_| "adapter_bind_failed")?;
         socket
             .set_nonblocking(true)
@@ -94,6 +100,7 @@ impl Listener {
             addr,
             socket,
             config,
+            clock,
             db,
         })
     }
@@ -119,6 +126,7 @@ impl Listener {
             .route("/adapter/{installation}", any(handle_request))
             .fallback(|| async { denied() })
             .with_state(Arc::new(self.db));
+        let routes = crate::clock::guard(routes, self.clock);
         server.serve(routes.into_make_service()).await
     }
 }

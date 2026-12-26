@@ -1,0 +1,61 @@
+name: PSina operations
+on:
+  push:
+    branches: [main, 'm15/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  operations:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo fmt --all --check
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: binaries
+        with:
+          key: ops-v1-${{ runner.os }}-${{ hashFiles('Cargo.*','src/**','examples/**','migrations/**','web/**','build.rs') }}
+          path: |
+            target/debug/psina*
+            target/debug/examples/lab-cert*
+      - name: Compile PSina and ephemeral certificate fixtures
+        if: steps.binaries.outputs.cache-hit != 'true'
+        run: cargo build --locked --quiet --bin psina --example lab-cert
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
+          path: |
+            target/debug/psina*
+            target/debug/examples/lab-cert*
+      - name: T151 readiness, time trust, backup age, offline adapter and safe archive
+        run: node scripts/test-diagnostics.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A15-${{ matrix.os }}
+          path: ${{ runner.temp }}/diagnostics.json
+          if-no-files-found: error

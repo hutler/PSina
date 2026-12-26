@@ -2,6 +2,7 @@ mod adapter;
 mod adapter_tls;
 mod auth;
 mod cli;
+mod clock;
 mod config;
 mod database;
 mod external;
