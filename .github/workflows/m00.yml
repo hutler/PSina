@@ -111,3 +111,12 @@ jobs:
         run: |
           node scripts/test-browsers.mjs
           git diff --exit-code
+      - name: M03 registered clients, PKCE, token validation and signing key changes
+        run: |
+          node --test scripts/test-oidc-client.mjs
+          node scripts/test-oidc-sql.mjs
+          node scripts/test-oidc.mjs
+      - name: A03 web SSO, native loopback and back-channel logout
+        run: |
+          node scripts/test-oidc-browser.mjs
+          git diff --exit-code

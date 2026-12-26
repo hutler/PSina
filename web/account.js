@@ -183,6 +183,11 @@ submit('access', async data => {
     field('password').value = field('code').value = '';
     const result = await post('login', data);
     sessionStorage.setItem(storageKey, result.csrf);
+    const oidc = new URLSearchParams(location.search).get('oidc');
+    if (oidc) {
+      location.replace('/oidc/continue?' + oidc);
+      return;
+    }
     return sessions();
   }
   if (!challenge) {
@@ -293,8 +298,13 @@ button('logout', async () => {
 });
 button('logout-all', async () => {
   if (!confirm('Завершить все сеансы, включая текущий?')) return;
-  await post('logout-all');
+  const {pending} = await post('logout-all');
   guest('login');
+  if (pending.length) {
+    message('Сеансы PSina закрыты. На момент выхода ещё не подтвердили завершение сеанса ' + pending.join(', ') + '.');
+  } else {
+    message('Все сеансы PSina закрыты.');
+  }
 });
 button('codes', async () => {
   if (confirm('Заменить все резервные коды?')) showSecrets(await post('codes'));
@@ -317,7 +327,7 @@ submit('manage', async ({ login, action }) => {
   else message('Изменения сохранены.');
 });
 
-if (sessionStorage.getItem(storageKey)) {
+if (sessionStorage.getItem(storageKey) && !new URLSearchParams(location.search).has('oidc')) {
   run(sessions);
 } else {
   guest('login');

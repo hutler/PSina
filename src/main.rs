@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod database;
+mod oidc;
 mod password;
 mod server;
 
@@ -21,6 +22,19 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, path, tail @ ..]
+            if mode == "oidc-client" || mode == "oidc-key" || mode == "oidc-status" =>
+        {
+            let config: config::Database = config::read(Path::new(path))?;
+            let args = tail
+                .iter()
+                .map(|s| s.to_str().ok_or("invalid_argument"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let db = config.connect_as("psina_migrator")?;
+            let value = oidc::console(&db, mode.to_str().unwrap(), &args).await?;
+            println!("{value}");
+            Ok(())
+        }
         [mode, path, studio, login] if mode == "bootstrap" => {
             let config: config::Database = config::read(Path::new(path))?;
             auth::bootstrap(
@@ -57,7 +71,7 @@ async fn run() -> Result<(), &'static str> {
             server::serve(config, !tail.is_empty()).await
         }
         _ => Err(
-            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised]",
+            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised] | psina oidc-client DB.json web CALLBACK LOGOUT | psina oidc-client DB.json native LOOPBACK | psina oidc-client DB.json disable CLIENT_ID | psina oidc-key DB.json DIR ACTION [KID] | psina oidc-status DB.json",
         ),
     }
 }

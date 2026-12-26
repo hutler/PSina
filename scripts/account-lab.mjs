@@ -47,7 +47,7 @@ export function totp(seed, offset = 0) {
   return String(number % 1000000).padStart(6,'0');
 }
 
-function exchange(url, ca, method, headers = {}, body) {
+export function exchange(url, ca, method, headers = {}, body) {
   return new Promise((resolve, reject) => {
     const req = request(url, { method, headers, ca, agent:false, rejectUnauthorized:true }, res => {
       let raw = '';
@@ -62,7 +62,7 @@ function exchange(url, ca, method, headers = {}, body) {
   });
 }
 
-export async function withAccounts(test) {
+export async function withAccounts(test, {oidc=false}={}) {
   return withPostgres(async db => {
     const save = (name, data) => {
       const file = join(db.root, name);
@@ -77,12 +77,18 @@ export async function withAccounts(test) {
     const migration = save('migrate.json', JSON.stringify({
       ...database, password_file:save('migration', db.migratorPassword)
     }));
+    const host=oidc?'127.0.0.4':'127.0.0.1';
+    const keyDir=join(db.root,'signing');
     const config = save('server.json', JSON.stringify({
-      database, listen:'127.0.0.1:0', server_name:'127.0.0.1', ca_file:caFile,
+      database, listen:host+':0', server_name:host, ca_file:caFile,
+      ...(oidc && {oidc_key_dir:keyDir}),
       factor_key_file:save('factor-key', randomBytes(32)),
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
     }));
     run(service, ['migrate', migration]);
+    const command=(name,...args)=>parse(run(service,[name,migration,...args]));
+    const key=(action,...args)=>command('oidc-key',keyDir,action,...args);
+    if(oidc) key('init');
     const bootstrap = (studio, login) => {
       const result = parse(run(service, ['bootstrap', migration, studio, login]));
       if (typeof result.token !== 'string' || !result.token) throw new Error('No bootstrap token');
@@ -127,7 +133,7 @@ export async function withAccounts(test) {
         });
       });
       const { listening } = parse(first);
-      if (!/^127\.0\.0\.1:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
+      if (!listening.startsWith(host+':') || !/^127\.0\.0\.[14]:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
       base = 'https://' + listening;
       const ready = await exchange(base + '/readyz', ca, 'GET');
       if (ready.status !== 200 || !parse(ready.raw).ready) throw new Error('Account lab is not ready');
@@ -160,7 +166,7 @@ export async function withAccounts(test) {
     }
     try {
       await restart();
-      return await test({db, get base() { return base; }, ca, caFile, client, bootstrap, restart, logs:() => log});
+      return await test({db, get base() { return base; }, ca, caFile, client, bootstrap, restart, command, key, logs:() => log});
     } finally {
       if (stop) await stop();
     }

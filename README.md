@@ -5,7 +5,7 @@
 
 PSina — самостоятельный сервер управления игровой студией. Здесь руководитель приглашает людей в проекты, согласует доступ к Lode, Smelter, POTaskUHA и Shnir, назначает ответственных за службы и контролирует поручения ИИ-агентам.
 
-**Этап M02.** Можно [запустить HTTPS-службу](docs/SERVER.md), [создать первого владельца](docs/ACCOUNTS.md), пригласить сотрудников, настроить TOTP и управлять сеансами в браузере. Вход работает без Keycloak и почты. Единый вход в продукты и рабочие адаптеры ещё в разработке. До пилота используйте только тестовые данные.
+**Этап M03.** Можно [запустить HTTPS-службу](docs/SERVER.md), [создать первого владельца](docs/ACCOUNTS.md) и [настроить единый вход](docs/OIDC.md) без Keycloak и почты. Эталонные веб-клиенты и CLI используют общий аккаунт PSina и отдельные сеансы. Интеграции с реальными продуктами и внешними провайдерами ещё в разработке. До пилота используйте только тестовые данные.
 
 | Документ | Что в нём искать |
 |---|---|
@@ -18,6 +18,7 @@ PSina — самостоятельный сервер управления иг�
 | [Компоненты](docs/COMPONENTS.md) | Версии, лицензии и границы лабораторных испытаний |
 | [Контракты v1](docs/CONTRACTS.md) | Схемы, каталог операций и примеры сообщений адаптеров |
 | [Сервер](docs/SERVER.md) | Настройка HTTPS, роли PostgreSQL, [миграции](docs/MIGRATIONS.md) и [права](docs/POLICY.md) |
+| [Единый вход](docs/OIDC.md) | Регистрация клиентов, вход через браузер и CLI, [смена ключей](docs/OIDC-KEYS.md) и проверка выхода |
 | [Проверка комплекта](docs/BUNDLE.md) | Проверка подписи и содержимого до установки |
 | [Данные для миграции](docs/ADAPTER-BASELINE.md) | Синтетические наборы для Lode и POTaskUHA |
 
@@ -41,6 +42,10 @@ node scripts/test-accounts.mjs
 node scripts/test-reset-sql.mjs
 node scripts/test-recovery.mjs
 node scripts/test-browsers.mjs
+node --test scripts/test-oidc-client.mjs
+node scripts/test-oidc-sql.mjs
+node scripts/test-oidc.mjs
+node scripts/test-oidc-browser.mjs
 ```
 
 [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m00.yml) выполняет два чистых прогона на Windows Server 2022 и два на Ubuntu 24.04. Отдельная проверка читает [фиксированные ревизии](docs/COMPATIBILITY.md) соседних проектов без запуска их кода. [Стенд PostgreSQL](docs/POSTGRES-LAB.md) создаёт новую БД, записывает значение, перезапускает сервер и проверяет результат через новое подключение.

@@ -47,13 +47,23 @@ fn tls(cfg: &Server) -> Result<RustlsConfig, &'static str> {
 
 struct Health {
     db: tokio_postgres::Config,
+    keys: Option<std::path::PathBuf>,
     probes: Semaphore,
 }
 async fn ready(State(state): State<Arc<Health>>) -> (StatusCode, axum::Json<serde_json::Value>) {
     let ok = if let Ok(_permit) = state.probes.try_acquire() {
         matches!(
-            timeout(Duration::from_secs(3), database::ready(&state.db)).await,
-            Ok(Ok(true))
+            timeout(Duration::from_secs(3), async {
+                if !matches!(database::ready(&state.db).await, Ok(true)) {
+                    return false;
+                }
+                match &state.keys {
+                    Some(dir) => crate::oidc::ready(&state.db, dir).await,
+                    None => true,
+                }
+            })
+            .await,
+            Ok(true)
         )
     } else {
         false
@@ -108,6 +118,7 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         .route("/readyz", get(ready))
         .with_state(Arc::new(Health {
             db: db.clone(),
+            keys: cfg.oidc_key_dir.clone(),
             probes: Semaphore::new(4),
         }));
     let listener = TcpListener::bind(cfg.listen).map_err(|_| "bind_failed")?;
@@ -124,8 +135,22 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         } else {
             format!("{}:{}", cfg.server_name, addr.port())
         };
+        let app = if let Some(dir) = cfg.oidc_key_dir {
+            let ca = local_file(&cfg.ca_file, false)?;
+            app.merge(crate::oidc::routes(
+                db.clone(),
+                dir,
+                format!("https://{host}"),
+                &ca,
+            )?)
+        } else {
+            app
+        };
         app.merge(crate::auth::routes(db, key, host))
     } else {
+        if cfg.oidc_key_dir.is_some() {
+            return Err("oidc_requires_accounts");
+        }
         app
     };
     let handle = axum_server::Handle::new();

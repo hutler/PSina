@@ -22,7 +22,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signing = KeyPair::generate()?;
     save("ca.pem", ca.self_signed(&signing)?.pem())?;
     let issuer = Issuer::new(ca, signing);
-    let params = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])?;
+    let params = CertificateParams::new(
+        [
+            "localhost",
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.0.0.3",
+            "127.0.0.4",
+        ]
+        .map(String::from)
+        .to_vec(),
+    )?;
     let key = KeyPair::generate()?;
     save("cert.pem", params.signed_by(&key, &issuer)?.pem())?;
     save("key.pem", key.serialize_pem())?;

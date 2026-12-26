@@ -23,8 +23,8 @@ pub(super) async fn issue(
     )
     .await?;
     tx.execute(
-        "INSERT INTO psina.sessions(verifier,csrf,principal_id,epoch,browser,source)
-        VALUES($1,$2,$3,$4,$5,$6)",
+        "INSERT INTO psina.sessions(verifier,csrf,principal_id,epoch,browser,source,login_factor)
+        VALUES($1,$2,$3,$4,$5,$6,$7)",
         &[
             &digest(&secret),
             &digest(&csrf),
@@ -32,6 +32,11 @@ pub(super) async fn issue(
             &epoch,
             &browser,
             &r.peer,
+            &if r.field("code")?.len() == 26 {
+                "recovery"
+            } else {
+                "otp"
+            },
         ],
     )
     .await?;
@@ -125,12 +130,28 @@ impl Service {
             }
             "logout-all" => {
                 revoke_all(&tx, id).await?;
+                let pending = tx
+                    .query(
+                        "SELECT DISTINCT c.redirect_uri FROM psina.logout_queue q
+                     JOIN psina.oidc_grants g USING(sid) JOIN psina.oidc_clients c USING(client_id)
+                     WHERE g.principal_id=$1 AND q.ack_at IS NULL ORDER BY c.redirect_uri",
+                        &[&id],
+                    )
+                    .await?;
+                reply.0["pending"] = json!(
+                    pending
+                        .iter()
+                        .filter_map(|row| url::Url::parse(row.get(0))
+                            .ok()
+                            .map(|u| u.origin().ascii_serialization()))
+                        .collect::<Vec<_>>()
+                );
                 reply.1 = Some(String::new())
             }
             "reauth" => {
                 self.consume(&tx, id, r.field("code")?, false).await?;
                 tx.execute(
-                    "UPDATE psina.sessions SET mfa=clock_timestamp() WHERE id::text=$1",
+                    "UPDATE psina.sessions SET mfa=clock_timestamp(),login_factor='otp' WHERE id::text=$1",
                     &[&sid],
                 )
                 .await?;
