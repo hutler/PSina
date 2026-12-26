@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "product": "potask",
+  "version": "1.0.0-rc.3",
+  "revision": "1722ef2a9f364280ceec6e40b30970c8818248b3",
+  "schema": 6,
+  "installation": { "id": "potask-sq", "database": "sqlite" },
+  "at_seconds": 1800000000,
+  "confirmed_activations": [{ "user_id": "u-sso", "proof_id": "review-1" }],
+  "rows": {
+    "projects": [{ "id": "tide", "key": "TIDE", "archived": 0 }],
+    "teams": [
+      { "id": "env", "project": "tide", "name": "Environment" },
+      { "id": "qa", "project": "tide", "name": "QA" }
+    ],
+    "users": [
+      { "id": "u-owner", "username": "lead", "owner_id": null, "admin": 0, "has_password": true },
+      { "id": "u-invite", "username": "future", "owner_id": null, "admin": 0, "has_password": false },
+      { "id": "u-sso", "username": "artist", "owner_id": null, "admin": 0, "has_password": false },
+      { "id": "u-bot", "username": "reviewbot", "owner_id": "u-owner", "admin": 0, "has_password": false }
+    ],
+    "members": [
+      { "project": "tide", "user_id": "u-owner", "role": "owner", "team_id": "qa" },
+      { "project": "tide", "user_id": "u-invite", "role": "owner", "team_id": null },
+      { "project": "tide", "user_id": "u-sso", "role": "member", "team_id": "env" }
+    ],
+    "invitations": [
+      { "user_id": "u-invite", "project": "tide", "expires": 1800086400 }
+    ],
+    "sessions": [
+      { "user_id": "u-owner", "project": null, "expires": 1800003600, "scopes": null },
+      { "user_id": "u-bot", "project": "tide", "expires": 1800001800, "scopes": ["assignment.claim","assignment.renew","assignment.submit","proposal.create","task.context"] }
+    ],
+    "tasks": [
+      { "id": "t-42", "project": "tide", "key": "TIDE-42", "revision": 3, "fields": { "team_id": "env", "assignee_id": "u-sso" } }
+    ],
+    "audit": [
+      { "seq": 1, "actor": "u-owner", "project": "tide", "task": "t-42", "action": "task.create" },
+      { "seq": 8, "actor": "u-bot", "project": "tide", "task": "t-42", "action": "proposal.create" }
+    ],
+    "comments": [
+      { "id": "c-1", "project": "tide", "task": "t-42", "author": "u-owner", "revision": 1, "body": "Check the tree asset." }
+    ],
+    "assignments": [
+      { "id": "job-1", "project": "tide", "task": "t-42", "created_by": "u-owner", "agent": "u-bot", "status": "submitted", "generation": 2, "deadline": 1800003600, "lease_until": null },
+      { "id": "job-2", "project": "tide", "task": "t-42", "created_by": "u-owner", "agent": "u-bot", "status": "running", "generation": 4, "deadline": 1800003600, "lease_until": 1800000200 }
+    ],
+    "proposals": [
+      { "id": "p-1", "project": "tide", "task": "t-42", "assignment": "job-1", "agent": "u-bot", "expected_revision": 3, "body": "Inspect the tree material.", "decision": null, "decided_by": null, "comment": null, "superseded": 0 }
+    ]
+  }
+}

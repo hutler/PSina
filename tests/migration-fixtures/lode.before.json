@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "product": "lode",
+  "version": "0.5.4",
+  "revision": "4beae06d2e43b2ebb720d4470fdaa0d449f22c64",
+  "schemas": { "core": 9, "locks": 1, "shelves": 1 },
+  "installations": [
+    { "id": "lode-sq", "database": "sqlite", "id_type": "INTEGER", "text_order": "BINARY" },
+    { "id": "lode-pg", "database": "postgresql", "id_type": "BIGINT", "text_order": "C" }
+  ],
+  "legacy_oidc": { "user_claim": "email", "auto_create": false },
+  "candidates": [
+    { "issuer": "https://studio.example.test", "sub": "ArtistA", "email": "artist@example.test" },
+    { "issuer": "https://studio.example.test", "sub": "artista", "email": "artist@example.test" },
+    { "issuer": "https://studio.example.test", "sub": "NewUser", "email": "new@example.test" }
+  ],
+  "rows": {
+    "depot": [{ "id": "1", "name": "Tide" }],
+    "branch": [{ "id": "2", "depot_id": "1", "name": "main", "head_rev": "42" }],
+    "principal": [
+      { "id": "10", "kind": "user", "name": "artist", "owner_id": null, "sso_id": "artist@example.test", "disabled": 0 },
+      { "id": "11", "kind": "user", "name": "reviewer", "owner_id": null, "sso_id": null, "disabled": 0 },
+      { "id": "9007199254740993", "kind": "agent", "name": "reviewbot", "owner_id": "11", "sso_id": null, "disabled": 0 }
+    ],
+    "grp": [{ "id": "21", "name": "Environment" }],
+    "grp_member": [{ "grp_id": "21", "principal_id": "10" }],
+    "acl": [
+      { "id": "31", "depot_id": "1", "subject_kind": "group", "subject_id": "21", "branch_glob": "main", "path_glob": "Content/Environment/**", "effect": "allow", "level": "write" },
+      { "id": "32", "depot_id": "1", "subject_kind": "user", "subject_id": "10", "branch_glob": "main", "path_glob": "Content/Characters/**", "effect": "deny", "level": "read" }
+    ],
+    "revision": [
+      { "depot_id": "1", "branch_id": "2", "num": "41", "author_id": "11", "submitter_id": "11" },
+      { "depot_id": "1", "branch_id": "2", "num": "42", "author_id": "10", "submitter_id": "11" }
+    ],
+    "mod_shelves_shelf": [
+      { "id": "51", "depot_id": "1", "branch_id": "2", "base_rev": "41", "owner_id": "10", "state": "submitted", "version": "2", "submitted_rev": "42" },
+      { "id": "52", "depot_id": "1", "branch_id": "2", "base_rev": "42", "owner_id": "10", "state": "open", "version": "1", "submitted_rev": null }
+    ],
+    "mod_shelves_change": [
+      { "shelf_id": "51", "path": "Content/Environment/Rock.uasset", "action": "modify" },
+      { "shelf_id": "52", "path": "Content/Environment/Tree.uasset", "action": "modify" }
+    ],
+    "mod_locks_lock": [
+      { "depot_id": "1", "branch_id": "2", "path": "Content/Environment/Tree.uasset", "owner_id": "10", "workspace": "art-tide" }
+    ],
+    "token": [
+      { "id": "61", "principal_id": "10", "scopes": "read write", "expires_at": null },
+      { "id": "62", "principal_id": "9007199254740993", "scopes": "read", "expires_at": 1800000000000 }
+    ]
+  }
+}

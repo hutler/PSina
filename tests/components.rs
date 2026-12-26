@@ -14,7 +14,7 @@ use std::time::Instant;
 
 #[test]
 fn web_is_local_and_versioned() {
-    let html = psina_lab::LAB_PAGE;
+    let html = psina::LAB_PAGE;
     assert!(html.contains(env!("CARGO_PKG_VERSION")));
     assert!(html.contains("default-src 'none'"));
     assert!(!html.contains("{{version}}"));

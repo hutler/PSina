@@ -1,11 +1,11 @@
 # PSina
 
-[![M00](https://github.com/hutler/PSina/actions/workflows/m00.yml/badge.svg)](https://github.com/hutler/PSina/actions/workflows/m00.yml)
+[![PSina CI](https://github.com/hutler/PSina/actions/workflows/m00.yml/badge.svg)](https://github.com/hutler/PSina/actions/workflows/m00.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-18765b)](LICENSE)
 
 PSina — самостоятельный сервер управления игровой студией. Здесь руководитель приглашает людей в проекты, согласует доступ к Lode, Smelter, POTaskUHA и Shnir, назначает ответственных за службы и контролирует поручения ИИ-агентам.
 
-**Статус проекта** — M00, проверка компонентов и контрактов. Сервер и адаптеры ещё не реализованы. В Beads заведены 17 эпиков и 99 задач, включая 17 приёмочных. Предварительная оценка составляет 1 484 чел.-ч.
+**Этап M01.** Уже можно [запустить HTTPS-службу](docs/SERVER.md), проверить её состояние и обновить схему PostgreSQL. Внутренняя команда переименования проекта проверяет права и версию, записывает решение и ставит событие в очередь. Пользовательский вход, приглашения и рабочие адаптеры ещё в разработке. До пилота используйте только тестовые данные.
 
 | Документ | Что в нём искать |
 |---|---|
@@ -17,10 +17,13 @@ PSina — самостоятельный сервер управления иг�
 | [Модель угроз](docs/THREATS.md) | Границы доверия, сроки отзыва и проверка остаточных рисков |
 | [Компоненты](docs/COMPONENTS.md) | Версии, лицензии и границы лабораторных испытаний |
 | [Контракты v1](docs/CONTRACTS.md) | Схемы, каталог операций и примеры сообщений адаптеров |
+| [Сервер](docs/SERVER.md) | Настройка HTTPS, роли PostgreSQL, [миграции](docs/MIGRATIONS.md) и [права](docs/POLICY.md) |
+| [Проверка комплекта](docs/BUNDLE.md) | Проверка подписи и содержимого до установки |
+| [Данные для миграции](docs/ADAPTER-BASELINE.md) | Синтетические наборы для Lode и POTaskUHA |
 
 Первый совместный пилот объединяет Lode и POTaskUHA. После его приёмки подключаются Shnir и Smelter. Статусы задач ведутся в рабочей базе Beads. В открытом репозитории доступны номера, зависимости и критерии приёмки.
 
-## Проверка стенда M00
+## Проверка стенда M00 и сервера M01
 
 На Windows x64 или Linux x64 под обычной учётной записью нужны Rust stable с компилятором C и Node.js 24 с npm. После получения зависимостей проверки используют локальный кеш. PostgreSQL запускается во временном каталоге на loopback. Установленные службы не используются.
 
@@ -30,6 +33,9 @@ npm ci --ignore-scripts --no-audit --no-fund
 node scripts/licenses.mjs
 cargo test --frozen -- --nocapture
 node scripts/postgres-smoke.mjs
+node --test tests/bundle/verify.test.mjs tests/migration-fixtures/check.test.mjs
+cargo build --frozen --bin psina --example lab-cert
+node scripts/test-server.mjs
 ```
 
 [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m00.yml) выполняет два чистых прогона на Windows Server 2022 и два на Ubuntu 24.04. Отдельная проверка читает [фиксированные ревизии](docs/COMPATIBILITY.md) соседних проектов без запуска их кода. [Стенд PostgreSQL](docs/POSTGRES-LAB.md) создаёт новую БД, записывает значение, перезапускает сервер и проверяет результат через новое подключение.

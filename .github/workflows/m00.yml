@@ -1,4 +1,4 @@
-name: PSina M00
+name: PSina CI
 on:
   push:
     branches: [main]
@@ -76,6 +76,8 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
       - name: PostgreSQL isolated start, stop and persistence
         run: node scripts/postgres-smoke.mjs
+      - name: Offline bundle checks and migration baselines
+        run: node --test tests/bundle/verify.test.mjs tests/migration-fixtures/check.test.mjs
       - name: Clean offline build and tests
         run: |
           node scripts/licenses.mjs
@@ -83,4 +85,9 @@ jobs:
           cargo test --frozen --quiet -- --nocapture
           cargo test --frozen --quiet --test lab
           cargo clippy --frozen --quiet --all-targets -- -D warnings
+          git diff --exit-code
+      - name: M01 HTTPS, migrations, audit, concurrent commands and restart
+        run: |
+          cargo build --frozen --quiet --bin psina --example lab-cert
+          node scripts/test-server.mjs
           git diff --exit-code
