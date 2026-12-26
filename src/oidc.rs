@@ -118,7 +118,7 @@ pub async fn console(db: &Config, mode: &str, args: &[&str]) -> Result<Value, &'
         return Err("invalid_command");
     }
     let (kind, redirect, back, secret) = match args {
-        ["native", "http://127.0.0.1/callback"] => ("native", args[1], None, None),
+        ["native" | "cli", "http://127.0.0.1/callback"] => ("native", args[1], None, None),
         ["web", redirect, logout] => {
             let callback = https_uri(redirect).ok_or("invalid_callback")?;
             let back = https_uri(logout).ok_or("invalid_logout_uri")?;
@@ -159,9 +159,17 @@ pub async fn console(db: &Config, mode: &str, args: &[&str]) -> Result<Value, &'
     )
     .await
     .map_err(|_| "registration_failed")?;
+    if args[0] == "cli" {
+        tx.execute(
+            "INSERT INTO psina.api_clients(client_id) VALUES($1)",
+            &[&id],
+        )
+        .await
+        .map_err(|_| "registration_failed")?;
+    }
     tx.execute(
         "INSERT INTO psina.auth_events(action,reason) VALUES ('oidc_register',$1)",
-        &[&kind],
+        &[&args[0]],
     )
     .await
     .map_err(|_| "registration_failed")?;

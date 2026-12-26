@@ -27,6 +27,7 @@ function message(text, error = false) {
 }
 
 function guest(next) {
+  portal.reset();
   clearRotation();
   mode = next;
   challenge = '';
@@ -432,7 +433,8 @@ async function sessions() {
     }
     devices.append(item);
   }
-  byId('identity').focus();
+  await portal.mount(state);
+  if (byId('status').hidden) byId('identity').focus();
 }
 
 button('refresh', sessions);

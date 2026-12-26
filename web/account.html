@@ -6,14 +6,33 @@
   <meta name="referrer" content="no-referrer">
   <title>PSina · Аккаунт студии</title>
   <link rel="stylesheet" href="/account.css">
+  <link rel="stylesheet" href="/portal.css">
+  <script defer src="/portal.js"></script>
   <script defer src="/account.js"></script>
 </head>
 <body>
   <main>
+    <aside>
     <header>
       <div class="brand"><span class="mark" aria-hidden="true"></span>PSina</div>
       <button id="logout" type="button" class="secondary" hidden>Выйти</button>
     </header>
+    <div id="welcome">
+      <strong>Один аккаунт<br>для всей студии</strong>
+      <p>Lode · Smelter · POTasKUHA · Shnir</p>
+    </div>
+    <nav id="menu" aria-label="Разделы кабинета" hidden></nav>
+    <svg class="landscape" viewBox="0 0 480 380" aria-hidden="true" focusable="false">
+      <g fill="#e1fff6"><circle cx="344" cy="142" r="67"/><circle cx="102" cy="68" r="2"/><circle cx="214" cy="36" r="1.5"/><circle cx="145" cy="120" r="1.5"/><circle cx="400" cy="37" r="2"/></g>
+      <path d="M0 192 74 164 161 215 266 160 345 194 415 132 480 152V380H0" fill="#407774"/>
+      <path d="M0 137 80 192 117 191 201 239 274 210 340 226 433 178 480 194V380H0" fill="#265659"/>
+      <path d="M0 246 480 239V380H0" fill="#75ae9c"/>
+      <path d="M250 248h160l-114 6 80 4-157 7 110-12z" fill="#daffe9"/>
+      <path d="M0 202 63 228 162 226 201 237 232 276 127 284 72 332 0 354M480 223 420 252 437 262 370 268 348 288 255 303 480 331" fill="#163a40"/>
+      <path d="M0 304 95 292 160 309 263 335 480 274V380H0M92 235l8-47 20-21 7-24 13 13 7-18 10 24 20 9-5 9-21 4-3 23 10 25h-12l-12-24-9 24zM104 228Q59 226 81 197Q74 217 109 211" fill="#102c34"/>
+    </svg>
+    </aside>
+    <div id="workspace">
     <noscript>Для работы с аккаунтом включите JavaScript в браузере.</noscript>
     <p id="status" role="status" tabindex="-1" hidden></p>
     <button id="retry" type="button" class="secondary" hidden>Повторить загрузку сеансов</button>
@@ -68,7 +87,11 @@
     </section>
 
     <div id="account" hidden>
-      <h1 id="identity" tabindex="-1"></h1>
+      <div id="profile">
+      <div class="profile-heading">
+        <span id="avatar" aria-hidden="true"></span>
+        <div><small>Профиль</small><h1 id="identity" tabindex="-1"></h1><div id="role"></div></div>
+      </div>
       <section>
         <h2>Сеансы</h2>
         <p id="external-warning" class="hint" hidden>Выход из PSina не завершает сеанс у внешнего провайдера. На общем устройстве выйдите и у провайдера.</p>
@@ -149,6 +172,9 @@
           <button type="submit">Продолжить</button>
         </form>
       </section>
+      </div>
+      <div id="portal" hidden></div>
+    </div>
     </div>
   </main>
   <dialog id="secrets" aria-labelledby="secret-title">

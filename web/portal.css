@@ -1,0 +1,131 @@
+:root {
+  --ink: #102c34; --accent: #096958; --line: #dbe3e4; --muted: #53676e;
+  color: var(--ink); background: #f3f6f7;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body { overflow-wrap: anywhere }
+main, .signed-in main {
+  display: grid; grid-template-columns: minmax(0, .93fr) minmax(0, 1fr);
+  max-width: 970px; padding: 0; margin: max(2rem, 6vh) auto;
+}
+main { width: calc(100% - 3rem); background: white; border-radius: 24px; box-shadow: 0 18px 75px #102c3414 }
+.signed-in main {
+  width: 100%; max-width: none; margin: 0; background: none;
+  border-radius: 0; box-shadow: none; grid-template-columns: 252px minmax(0, 1fr);
+}
+aside {
+  background: linear-gradient(160deg, #102c34 15%, #215859 70%, #49847d);
+  border-radius: 24px 0 0 24px; color: white; padding: 2rem 0 0;
+  display: flex; flex-direction: column; min-height: 640px; overflow: hidden;
+}
+header, #welcome { margin: 0 0 0 8%; padding-right: 1.5rem }
+.brand { font-size: 1.65rem; letter-spacing: -.055em }
+.mark { background: #a1eed2 }
+.mark::before {
+  background:
+    radial-gradient(circle at 30% 54%, #a1eed2 1.5px, transparent 2px),
+    radial-gradient(circle at 70% 54%, #a1eed2 1.5px, transparent 2px),
+    radial-gradient(ellipse 4px 3px at 50% 73%, #a1eed2 3px, transparent 4px), var(--ink);
+}
+#welcome { margin-top: 15%; color: #a1eed2 }
+#welcome strong { display: block; font-size: clamp(2rem, 4vw, 2.85rem); line-height: 1.13; letter-spacing: -.045em; color: white }
+.landscape { display: block; width: 100%; margin-top: auto; flex: none }
+#workspace { min-width: 0; padding: clamp(1.6rem, 4vw, 3rem) }
+#guest, #external-review { padding: 0; border: 0; box-shadow: none }
+#guest nav { margin-bottom: 2rem }
+button { transition: background .12s, border-color .12s }
+.secondary:hover, .danger:hover { filter: none; border-color: currentColor }
+:focus-visible { outline: 3px solid #2274cd; outline-offset: 3px }
+aside :focus-visible { outline-color: #b0fbe5; outline-offset: -3px }
+.signed-in aside {
+  position: sticky; top: 0; height: 100dvh; min-height: 0; overflow-y: auto;
+  border-radius: 0; background: #102c34; padding-top: 1.5rem;
+}
+.signed-in header { margin-left: 1.35rem; padding-right: 1rem }
+.signed-in #welcome { display: none }
+.signed-in .landscape { background: linear-gradient(#102c34, #387171 64%); max-height: 220px }
+#logout { padding: .5rem; min-height: 40px; background: transparent; color: #daf6ee; border-color: #ffffff3b; font-size: .865rem }
+#logout:hover { border-color: #daf6ee }
+#menu { display: grid; gap: .22rem; padding: 1.8rem .75rem; border: 0; margin: 0; justify-content: stretch }
+#menu button {
+  display: flex; align-items: center; gap: .8rem; color: #cee3e5; border-radius: 9px;
+  padding: .65rem .8rem; text-align: left; font-weight: 550; font-size: .94rem;
+}
+#menu button:hover { background: #23424b; filter: none }
+#menu button[aria-current] { color: #a1eed2; background: #245052; font-weight: 700 }
+#menu svg { width: 21px; height: 21px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
+.signed-in #workspace { width: 100%; max-width: 1200px; margin: 0 auto; padding: 2.1rem clamp(1rem, 3.5vw, 3.5rem) 4rem }
+#profile { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.15rem; align-items: start }
+.profile-heading, .page-heading { grid-column: 1/-1; display: flex; align-items: center; gap: 1rem; margin-bottom: .65rem }
+#avatar { display: grid; place-items: center; background: #d1efe5; color: #19584f; font-size: 1.7rem; font-weight: 650; width: 64px; height: 64px; flex: none; border-radius: 50% }
+#identity, .page-heading h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2rem); letter-spacing: -.04em }
+.profile-heading small { margin: 0; color: var(--accent); text-transform: uppercase; letter-spacing: .13em; font-weight: 700; font-size: .73rem }
+#role { color: var(--muted); font-size: .91rem; margin-top: .2rem }
+.signed-in section { padding: clamp(1.15rem, 2.2vw, 1.65rem); border-radius: 15px; box-shadow: 0 3px 8px #18394505 }
+#profile section { margin: 0; min-width: 0 }
+#profile section:has(#devices) { grid-column: 1 / -1 }
+#devices { margin-top: .25rem }
+#devices strong { font-weight: 650 }
+#devices li { align-items: center; flex-wrap: wrap }
+#status { margin: 0 0 1rem; border: 1px solid currentColor; scroll-margin-top: 1rem }
+#status:focus-visible, #portal [tabindex]:focus-visible { outline: 3px solid #2274cd; outline-offset: 2px }
+.page-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 1.4rem }
+.page-heading p { margin-bottom: 0 }
+#portal, #portal section, form, label, .record > *, .facts > * { min-width: 0 }
+#portal h3 { margin: 1.25rem 0 .6rem; font-size: 1.025rem }
+#portal ul + button, #portal ul + .row, #portal code + button, #portal fieldset + fieldset { margin-top: 1rem }
+#portal #preview:not(:empty) { border-top: 1px solid var(--line); margin-top: 1.25rem }
+#portal section > h2 { margin-bottom: 1rem }
+#portal button { min-height: 42px; font-size: .9rem }
+#portal [disabled] { opacity: .6; cursor: default }
+#portal ul { list-style: none; margin: 0 }
+.record { padding: 1.1rem 0; align-items: start; gap: .6rem 1rem; flex-wrap: wrap }
+.record:first-child { padding-top: .2rem }
+.record:last-child { padding-bottom: 0; border: 0 }
+.record > div:first-child { flex: 1 1 18rem }
+.record strong { font-weight: 660 }
+.record small { font-size: .895rem; line-height: 1.6 }
+.record .row { align-self: center; gap: .5rem }
+.badge { display: inline-flex; gap: .45rem; align-items: center; padding: .25rem .7rem; border-radius: 20px; font-size: .825rem; font-weight: 650; color: #344c65; background: #e8eff7 }
+.badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none }
+.good { color: #115942; background: #d9f4e8 }
+.warn { color: #804909; background: #fff0cd }
+.bad { color: #973a29; background: #ffe8de }
+.facts { display: grid; grid-template-columns: minmax(7rem, 30%) minmax(0, 1fr); font-size: .92rem; gap: .55rem 1rem }
+.facts dt { color: var(--muted) }
+.facts dd { margin: 0; white-space: pre-line }
+#portal [tabindex] { scroll-margin-block: 1.2rem }
+#portal .toolbar { margin: 0 0 1.35rem }
+#portal .grid, .fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)) }
+fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: .95rem }
+legend { font-size: .95rem; font-weight: 650 }
+label.check { display: flex; align-items: center; gap: .65rem; min-height: 44px }
+input[type=checkbox] { width: 20px; height: 20px; flex: none; min-height: 0; accent-color: var(--accent) }
+#portal form { margin-top: 1rem }
+#portal form > button { justify-self: start }
+#portal .empty { margin: .5rem 0; color: var(--muted) }
+#portal .note { border-left: 3px solid #378673; background: #f0f8f6; padding: .8rem 1rem; margin: 1rem 0 }
+#portal .card { border-color: #629e92 }
+#portal .split { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .7rem }
+@media (max-width: 1050px) {
+  #profile { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 800px) {
+  main, .signed-in main { display: block; width: 100%; margin: 0; border-radius: 0 }
+  main { max-width: 520px; min-height: 100dvh }
+  aside, .signed-in aside { position: static; min-height: 0; height: auto; border-radius: 0; padding: 1rem; background: var(--ink) }
+  header, .signed-in header { margin: 0; padding: 0 }
+  .landscape, #welcome { display: none }
+  #menu { display: flex; flex-wrap: nowrap; overflow-x: auto; margin: 1rem -1rem -.75rem; padding: 0 .7rem .45rem; scrollbar-width: thin; scrollbar-color: #48817a transparent }
+  #menu button { white-space: nowrap; gap: .5rem }
+  #workspace, .signed-in #workspace { padding: 1.3rem 1rem 3rem }
+  #guest nav { margin-bottom: 1.35rem }
+  .record .row { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(123px, 100%), 1fr)) }
+  #portal .toolbar { gap: .7rem }
+  #portal .toolbar button { width: auto; flex: auto }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 0 }
+  .facts dd { margin: 0 0 .65rem }
+  .facts dt { font-size: .82rem }
+  #portal form > button { justify-self: stretch }
+}

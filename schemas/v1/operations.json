@@ -149,5 +149,511 @@
       ],
       "step_up": false
     }
+  ],
+  "http": [
+    {
+      "path": "whoami",
+      "method": "get",
+      "permission": "self",
+      "list": false,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "people",
+      "method": "get",
+      "permission": "directory.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "teams",
+      "method": "get",
+      "permission": "team.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "projects",
+      "method": "get",
+      "permission": "project.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "profiles",
+      "method": "get",
+      "permission": "profile.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "requests",
+      "method": "get",
+      "permission": "membership.read",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "installations",
+      "method": "get",
+      "permission": "installation.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "links",
+      "method": "get",
+      "permission": "link.self",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "sessions",
+      "method": "get",
+      "permission": "session.self",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "grants",
+      "method": "get",
+      "permission": "grant.inspect",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "audit",
+      "method": "get",
+      "permission": "audit.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "rights",
+      "method": "get",
+      "permission": "membership.read",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "executors",
+      "method": "get",
+      "permission": "executor.visible",
+      "list": true,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "requests/{id}",
+      "method": "get",
+      "permission": "membership.read",
+      "list": false,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "grants/{id}",
+      "method": "get",
+      "permission": "grant.inspect",
+      "list": false,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "status/{id}",
+      "method": "get",
+      "permission": "receipt.self",
+      "list": false,
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": null
+    },
+    {
+      "path": "projects/create",
+      "method": "post",
+      "permission": "project.create",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "id",
+        "name": "text",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest"
+      ],
+      "replay": "receipt",
+      "version_field": null
+    },
+    {
+      "path": "teams/create",
+      "method": "post",
+      "permission": "team.manage",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "id",
+        "project": "id",
+        "name": "text",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest"
+      ],
+      "replay": "receipt",
+      "version_field": null
+    },
+    {
+      "path": "profiles/publish",
+      "method": "post",
+      "permission": "profile.publish",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "project": "id",
+        "profile": "id",
+        "expected_version": "revision",
+        "rules": "array",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "requests/preview",
+      "method": "post",
+      "permission": "membership.preview",
+      "effect": "read",
+      "step_up": false,
+      "fields": {
+        "subject": "id",
+        "project": "id",
+        "profile": "id",
+        "version": "version",
+        "teams": "ids",
+        "expires": "time"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": "version"
+    },
+    {
+      "path": "requests/apply",
+      "method": "post",
+      "permission": "membership.request",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "subject": "id",
+        "project": "id",
+        "profile": "id",
+        "version": "version",
+        "teams": "ids",
+        "expires": "time",
+        "plan_hash": "hash",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "version"
+    },
+    {
+      "path": "requests/approve",
+      "method": "post",
+      "permission": "membership.approve",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "id",
+        "expected_version": "version",
+        "stage": "stage",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "requests/revoke",
+      "method": "post",
+      "permission": "membership.revoke",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "id",
+        "expected_version": "version",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "requests/deny",
+      "method": "post",
+      "permission": "membership.deny",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "id",
+        "expected_version": "version",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "grants/issue",
+      "method": "post",
+      "permission": "grant.delegate",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "executor_id": "id",
+        "version": "version",
+        "targets": "array",
+        "confirm": "yes",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest"
+      ],
+      "replay": "receipt",
+      "version_field": "version"
+    },
+    {
+      "path": "grants/revoke",
+      "method": "post",
+      "permission": "grant.cancel",
+      "effect": "write",
+      "step_up": true,
+      "fields": {
+        "id": "uuid",
+        "expected_version": "version",
+        "idempotency_key": "uuid"
+      },
+      "channels": [
+        "web",
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    }
+  ],
+  "mcp": [
+    {
+      "name": "whoami",
+      "permission": "executor.self",
+      "channels": [
+        "mcp"
+      ],
+      "effect": "read",
+      "replay": "safe",
+      "version_field": "profile.version",
+      "args": []
+    },
+    {
+      "name": "list",
+      "permission": "grant.inspect",
+      "channels": [
+        "mcp"
+      ],
+      "effect": "read",
+      "replay": "safe",
+      "version_field": "profile.version",
+      "args": []
+    },
+    {
+      "name": "status",
+      "permission": "grant.inspect",
+      "channels": [
+        "mcp"
+      ],
+      "effect": "read",
+      "replay": "safe",
+      "version_field": "profile.version",
+      "args": [
+        "grant_id"
+      ]
+    },
+    {
+      "name": "execute",
+      "permission": "grant.use",
+      "channels": [
+        "mcp"
+      ],
+      "effect": "write",
+      "replay": "receipt",
+      "version_field": "profile.version",
+      "args": [
+        "grant_id",
+        "request_id"
+      ]
+    },
+    {
+      "name": "result",
+      "permission": "grant.report",
+      "channels": [
+        "mcp"
+      ],
+      "effect": "write",
+      "replay": "receipt",
+      "version_field": "profile.version",
+      "args": [
+        "grant_id",
+        "request_id"
+      ]
+    }
   ]
 }

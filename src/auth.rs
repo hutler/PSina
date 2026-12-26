@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 use tokio_postgres::{Client, Config, Transaction};
 
 mod access;
+mod api;
 mod external;
 mod factor;
 pub(crate) mod recovery;
@@ -119,12 +120,16 @@ pub fn routes(
 ) -> Router {
     use axum::routing::get;
     Router::new()
+        .route("/api/v1/openapi.json",get(||async {([("content-type","application/json"),("x-content-type-options","nosniff")],include_str!("../schemas/v1/openapi.json"))}))
+        .route("/api/{*route}",axum::routing::any(api::handle))
         .route("/account",get(||async {([
             ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"),
             ("cache-control","no-store"),("x-content-type-options","nosniff")
         ],axum::response::Html(include_str!("../web/account.html")))}))
         .route("/account.js",get(||async {([("content-type","text/javascript; charset=utf-8"),("cache-control","no-store")],include_str!("../web/account.js"))}))
         .route("/account.css",get(||async {([("content-type","text/css; charset=utf-8"),("cache-control","no-store")],include_str!("../web/account.css"))}))
+        .route("/portal.js",get(||async {([("content-type","text/javascript; charset=utf-8"),("cache-control","no-store")],include_str!("../web/portal.js"))}))
+        .route("/portal.css",get(||async {([("content-type","text/css; charset=utf-8"),("cache-control","no-store")],include_str!("../web/portal.css"))}))
         .route("/external/callback/{provider}",get(external::callback))
         .route("/auth/{action}", post(handle))
         .layer(DefaultBodyLimit::max(65536))

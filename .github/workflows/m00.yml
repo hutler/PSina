@@ -157,3 +157,21 @@ jobs:
         run: |
           node scripts/test-machines.mjs
           git diff --exit-code
+      - name: M08 scoped API, OpenAPI, idempotency and CLI browser login
+        run: |
+          node scripts/openapi.mjs
+          node scripts/test-api-policy.mjs
+          node scripts/test-api.mjs
+          node scripts/test-cli.mjs
+      - name: A08 keyboard at 390 and 1440, shared REST, CLI and MCP decisions
+        run: |
+          node scripts/test-interfaces.mjs
+          git diff --exit-code
+      - name: Publish synthetic A08 screenshots and response examples
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: A08-${{ matrix.os }}-${{ matrix.pass }}
+          path: |
+            target/a08/portal-*.png
+            target/a08/examples-*.json
+          if-no-files-found: error

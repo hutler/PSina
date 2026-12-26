@@ -34,7 +34,18 @@ pub async fn dispatch(
     }
     let client = database::open(db).await.map_err(|_| ())?;
     let json = body.to_string();
-    let row = if machine || receipt {
+    let row = if machine
+        && body["action"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("agent/"))
+    {
+        client
+            .query_one(
+                "SELECT psina.agent_scope($1,$2,$3::text::jsonb)::text",
+                &[&id, &fingerprint, &json],
+            )
+            .await
+    } else if machine || receipt {
         client
             .query_one(
                 "SELECT psina.machine_rpc($1,$2,$3::text::jsonb,$4)::text",

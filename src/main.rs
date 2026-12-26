@@ -1,6 +1,7 @@
 mod adapter;
 mod adapter_tls;
 mod auth;
+mod cli;
 mod config;
 mod database;
 mod external;
@@ -13,6 +14,10 @@ use std::{path::Path, process::ExitCode};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = cli::run(&args).await {
+        return code;
+    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
