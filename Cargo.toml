@@ -27,6 +27,10 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
 tokio-postgres = "0.7"
 
+# Use the objects in the checksummed source crate if NASM is absent on MSVC.
+[target.x86_64-pc-windows-msvc.dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, features = ["prebuilt-nasm"] }
+
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 jsonschema = { version = "0.46", default-features = false }

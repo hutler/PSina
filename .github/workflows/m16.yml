@@ -140,6 +140,30 @@ jobs:
           name: Preflight-${{ matrix.os }}
           path: ${{ runner.temp }}/rc/preflight.json
           if-no-files-found: error
+  media:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: RC-*
+          path: ${{ runner.temp }}/stage
+      - name: Assemble and reread both complete media without publishing them
+        shell: pwsh
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP 'stage'
+          $key=(Get-Content -Raw (Join-Path $stage 'RC-trust/index.json')|ConvertFrom-Json).keySha256
+          foreach($label in 'ubuntu-24.04','windows-2022'){
+            ./scripts/rc/media.ps1 -Source $stage -Destination (Join-Path $env:RUNNER_TEMP 'offline') -Label $label -Fingerprint $key -Commit $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID
+          }
   ecosystem:
     needs: verify
     strategy:
@@ -288,7 +312,7 @@ jobs:
 
   evidence:
     if: inputs.full && inputs.authorized
-    needs: [dependencies, ecosystem, load, m00, m09, m10, m11, m12, m13, m14, m15, reboot-linux, reboot-windows]
+    needs: [media, dependencies, ecosystem, load, m00, m09, m10, m11, m12, m13, m14, m15, reboot-linux, reboot-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

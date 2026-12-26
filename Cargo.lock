@@ -2057,6 +2057,7 @@ name = "psina"
 version = "1.0.0-rc.1"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "axum",
  "axum-server",
  "chrono",
