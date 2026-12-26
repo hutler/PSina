@@ -5,6 +5,8 @@
 
 PSina — самостоятельный сервер управления игровой студией. Здесь руководитель приглашает людей в проекты, согласует доступ к Lode, Smelter, POTaskUHA и Shnir, назначает ответственных за службы и контролирует поручения ИИ-агентам.
 
+**Этап M12.** [Совместный пилот](docs/PILOT.md) объединяет Lode и POTaskUHA в одном проекте. [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m12.yml) проверяет смену провайдера, повторный найм, поручение агенту в двух продуктах и возврат POTaskUHA к автономной работе.
+
 **Этап M11.** [Интеграция POTaskUHA](docs/POTASK.md) сохраняет авторство и команды при переходе на PSina. [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m11.yml) проверяет миграцию SQLite, доступ к задачам, отзыв поручения во время аренды и отдельную приёмку предложения человеком.
 
 **Этап M10.** [Интеграция Lode](docs/LODE.md) связывает действующие аккаунты на SQLite и PostgreSQL. [GitHub Actions](https://github.com/hutler/PSina/actions/workflows/m10.yml) проверяет вход, отзыв прав, чтение выбранной ревизии и создание полки агентом без submit.

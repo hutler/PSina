@@ -15,6 +15,27 @@ await withAccess(async lab => {
   const sql = (query, values) => db.migrator.query(query,values);
   const card = () => access(owner, 'matrix', {project, subject});
   const rights = async () => (await card()).rights.map(r=>r.basis+'/'+r.operation).sort();
+  // An elapsed interval can still be marked active until it is replaced.
+  // Confirm both installations in reverse order. Neither receipt should
+  // cause the cleanup of the old interval to cancel the other request.
+  const added=await db.app.query(
+    "SELECT psina.add_team_member($1,'qa',$2,clock_timestamp()+interval '500 milliseconds') AS ok",
+    [owner.id,subject]);
+  assert.ok(added.rows[0].ok);
+  const old=await sql("SELECT id FROM psina.team_members WHERE team_id='qa' AND principal_id=$1",[subject]);
+  assert.equal(old.rowCount,1);
+  await sql('SELECT pg_sleep(0.55)');
+  await access(owner,'publish',{project,profile:'renew',expected:0,rules:[read,summary]});
+  const renewal=await access(owner,'draft',{project,profile:'renew',version:1,subject,
+    teams:['qa'],expires:new Date(Date.now()+86400000).toISOString()});
+  assert.equal(renewal.requests.length,2);
+  for(const request of renewal.requests.reverse()) await confirmRequest(lab,request);
+  const renewed=(await card()).rights;
+  assert.equal(renewed.length,2);
+  assert.ok(renewed.every(r=>r.membership_id && r.membership_id!==old.rows[0].id));
+  assert.equal(new Set(renewed.map(r=>r.membership_id)).size,1);
+  await db.app.query("SELECT psina.remove_team_member($1,'qa',$2)",[owner.id,subject]);
+  assert.deepEqual(await rights(),[]);
   const {expires} = await grantArtist(lab,{teams:['env']});
   const fields = {subject, project, profile, teams:[], version:1, expires};
   const draft = async (actor=owner, updates={}) =>

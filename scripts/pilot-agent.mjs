@@ -214,7 +214,7 @@ export async function investigate({lab,artist,lode,potask,server,f,call,job,row,
         decision:'accept'}),{code:'forbidden'});
       await assert.rejects(writer.run(input),{code:'denied'});
     }
-    const [a,b]=await audit(lab.db,command,job_id,grants,artist.id,executor_id,negative);
+    const [a,b]=await audit(lab.db.migrator,command,job_id,grants,artist.id,executor_id,negative);
     for(const k of ['request_id','decision_id','receipt_id']) {
       assert.equal(a[k],seen[k]);
       assert.equal(b[k],reports[0][k]);
