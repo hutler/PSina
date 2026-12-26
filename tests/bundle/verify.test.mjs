@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const verifier = fileURLToPath(new URL('../../scripts/bundle/verify.mjs', import.meta.url));
+const builder = fileURLToPath(new URL('../../scripts/bundle/build.mjs', import.meta.url));
 const windows = process.platform === 'win32';
 const platform = windows ? 'windows-x64' : 'linux-x64';
 const exe = windows ? '.exe' : '';
@@ -17,7 +18,7 @@ const version = '0.0.1-test';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const publicDer = key => key.export({ type: 'spki', format: 'der' });
 
-function fixture(t, { mockMigrations = true } = {}) {
+function fixture(t, { mockMigrations = true, server = Buffer.from('offline test') } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'psina-bundle-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   const root = join(tmp, 'bundle');
@@ -36,7 +37,7 @@ function fixture(t, { mockMigrations = true } = {}) {
     'postgres/bin/postgres' + exe, 'postgres/bin/initdb' + exe, 'postgres/bin/pg_ctl' + exe,
     'docs/INSTALL.md', 'sbom.json', 'licenses/PSina.txt', 'licenses/PostgreSQL.txt',
     'licenses/THIRD-PARTY.txt',
-  ]) add(path, Buffer.from('offline test'));
+  ]) add(path, path === 'bin/psina-server' + exe ? server : Buffer.from('offline test'));
   if (mockMigrations) {
     add('migrations/001_core.sql', Buffer.from('SELECT 1;'));
     add('migrations/002_links.sql', Buffer.from('SELECT 2;'));
@@ -90,6 +91,27 @@ test('reject replaced bytes of equal length, truncation and omission', t => {
   run('invalid_size');
   rmSync(file);
   run('missing_file');
+});
+
+test('a signed executable containing a private-key header is rejected too', t => {
+  // Synthetic bytes only. No private key is exported to the fixture.
+  const server = Buffer.concat([Buffer.from(windows ? 'MZ' : '\x7fELF'), Buffer.alloc(65520),
+    Buffer.from('-----BEGIN ' + 'ED25519 PRIVATE KEY-----'), Buffer.alloc(32)]);
+  fixture(t, { server }).run('key_material');
+});
+
+test('lab packager refuses relative paths and existing contents before copying files', t => {
+  const { tmp, root } = fixture(t);
+  const before = readdirSync(root, { recursive: true }).sort();
+  for (const [path, reason] of [['bundle', 'absolute_output_required'], [root, 'nonempty_or_unsafe_output']]) {
+    const r = spawnSync(process.execPath, [builder, path], {
+      cwd: tmp, encoding: 'utf8', windowsHide: true, timeout: 10000,
+    });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.equal(JSON.parse(r.stderr).reason, reason);
+  }
+  assert.deepEqual(readdirSync(root, { recursive: true }).sort(), before);
 });
 
 test('verify signature before parsing and refuse a replacement root of trust', t => {

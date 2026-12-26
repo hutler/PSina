@@ -8,13 +8,20 @@ mod external;
 mod oidc;
 mod password;
 mod proof;
+mod provision;
 mod server;
+#[cfg(windows)]
+mod windows_service;
 
 use std::{path::Path, process::ExitCode};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(code) = windows_service::run(&args) {
+        return code;
+    }
     if let Some(code) = cli::run(&args).await {
         return code;
     }
@@ -31,6 +38,13 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, root] if mode == "provision-local" => provision::prepare(Path::new(root)).await,
+        [mode, name, cert, key, ca] if mode == "check-tls" => server::check_tls(
+            name.to_str().ok_or("invalid_name")?,
+            Path::new(cert),
+            Path::new(key),
+            Path::new(ca),
+        ),
         [mode, path, tail @ ..]
             if mode == "external"
                 || mode == "oidc-client"

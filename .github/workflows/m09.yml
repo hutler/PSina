@@ -1,0 +1,84 @@
+name: PSina offline installation
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare disposable test medium
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node -v
+          rustc -V
+          cargo fetch --locked
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --frozen --quiet --bin psina --example lab-cert
+          node --test tests/bundle/*.test.mjs
+          node scripts/bundle/build.mjs "$RUNNER_TEMP/psina-a09"
+          target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
+          touch "$RUNNER_TEMP/psina-a09/runner-only"
+          git diff --exit-code
+      - name: Ubuntu offline installer and systemd services
+        if: runner.os == 'Linux'
+        run: |
+          stat -c '%U %G %a' /opt
+          dir="$RUNNER_TEMP/psina-a09"
+          sudo chown root:root "$dir/tls/key.pem"
+          sudo systemd-run --wait --pipe --collect -p IPAddressDeny=any -p IPAddressAllow=localhost \
+            -p WorkingDirectory="$dir" -- "$(command -v node)" "$PWD/scripts/test-install.mjs" "$dir" --disposable-github-vm
+      - name: Windows offline installer and SCM services
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'psina-a09'
+          $node=Join-Path $dir 'offline-node.exe'
+          Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination $node
+          icacls.exe "$dir\tls\key.pem" /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'
+          if ($LASTEXITCODE) {throw 'cannot protect input'}
+          $programs=@($node,"$dir\delivery\bin\psina-server.exe")
+          $programs+=@('bin\psina-server.exe','bin\psina.exe','postgres\bin\initdb.exe','postgres\bin\pg_ctl.exe','postgres\bin\postgres.exe') |
+            ForEach-Object {Join-Path 'C:\Program Files\PSina\payload' $_}
+          $group='PSina-offline-'+[guid]::NewGuid().ToString()
+          try {
+            foreach ($program in $programs) {
+              New-NetFirewallRule -Group $group -DisplayName $group -Direction Outbound -Program $program -Action Block -Profile Any -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.255','::/0' | Out-Null
+            }
+            if ((Get-NetFirewallRule -Group $group -PolicyStore ActiveStore).Count -ne $programs.Count) {throw 'missing isolation'}
+            & $node scripts/test-install.mjs $dir --disposable-github-vm
+            if ($LASTEXITCODE) {throw 'offline check failed'}
+          } finally {
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          }
+      - name: Publish signed inventory and sanitized test report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: A09-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/psina-a09/evidence/manifest.json
+            ${{ runner.temp }}/psina-a09/evidence/report.json
+          if-no-files-found: error

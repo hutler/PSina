@@ -24,19 +24,39 @@ fn trust(path: &Path) -> Result<Arc<RootCertStore>, &'static str> {
 }
 
 fn tls(cfg: &Server, client_ca: Option<&Path>) -> Result<RustlsConfig, &'static str> {
-    let chain = local_file(&cfg.certificate_file, false)?;
+    build_tls(
+        &cfg.server_name,
+        &cfg.certificate_file,
+        &cfg.private_key_file,
+        &cfg.ca_file,
+        client_ca,
+    )
+}
+
+pub fn check_tls(name: &str, cert: &Path, key: &Path, ca: &Path) -> Result<(), &'static str> {
+    build_tls(name, cert, key, ca, None).map(|_| ())
+}
+
+fn build_tls(
+    name: &str,
+    cert: &Path,
+    key: &Path,
+    ca: &Path,
+    client_ca: Option<&Path>,
+) -> Result<RustlsConfig, &'static str> {
+    let chain = local_file(cert, false)?;
     let certs = CertificateDer::pem_slice_iter(&chain)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "certificate_invalid")?;
     let (leaf, intermediates) = certs.split_first().ok_or("certificate_missing")?;
-    let name = ServerName::try_from(cfg.server_name.as_str()).map_err(|_| "name_invalid")?;
-    let key = PrivateKeyDer::from_pem_slice(&local_file(&cfg.private_key_file, true)?)
+    let name = ServerName::try_from(name).map_err(|_| "name_invalid")?;
+    let key = PrivateKeyDer::from_pem_slice(&local_file(key, true)?)
         .map_err(|_| "private_key_invalid")?;
     // Same explicitly selected backend as the M00 probes. Reassess the
     // service provider before deployment as part of the platform review.
     #[expect(deprecated, reason = "ring backend for the M01 platform matrix")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    WebPkiServerVerifier::builder_with_provider(trust(&cfg.ca_file)?, provider.clone())
+    WebPkiServerVerifier::builder_with_provider(trust(ca)?, provider.clone())
         .build()
         .map_err(|_| "ca_invalid")?
         .verify_server_cert(leaf, intermediates, &name, &[], UnixTime::now())
@@ -100,6 +120,11 @@ async fn ready(State(state): State<Arc<Health>>) -> (StatusCode, axum::Json<serd
 }
 
 async fn shutdown(supervised: bool) {
+    #[cfg(windows)]
+    if crate::windows_service::active() {
+        crate::windows_service::shutdown().await;
+        return;
+    }
     #[cfg(unix)]
     let terminate = async {
         let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -208,6 +233,8 @@ pub async fn serve(cfg: Server, supervised: bool) -> Result<(), &'static str> {
         stop_adapters.graceful_shutdown(Some(Duration::from_secs(5)));
         handle.graceful_shutdown(Some(Duration::from_secs(5)));
     });
+    #[cfg(windows)]
+    crate::windows_service::running()?;
     println!("{startup}");
     let public = server.serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>());
     let private = async move {
