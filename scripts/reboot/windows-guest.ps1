@@ -27,16 +27,13 @@ $mayStop = $false
 try {
     if ($env:SystemRoot -ine 'C:\Windows' -or ![Environment]::Is64BitProcess -or
         ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {throw 'identity'}
-    $failure = 'firmware'
-    $machine = $null
-    for ($i=0; $i -lt 12 -and !$machine; $i++) {
-        try { $machine = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop }
-        catch { Start-Sleep -Seconds 5 }
-    }
-    if (!$machine) {throw 'cim_unavailable'}
-    # Require the per-VM hardware UUID or exact serial on every invocation.
+    # Read the kernel's SMBIOS mirror. The CIM provider may have no product
+    # instance yet when Windows runs SetupComplete for the first time.
     $failure = 'smbios'
-    if ($machine.UUID -ine $uuid -and $machine.IdentifyingNumber -cne $expected) {throw 'wrong_machine'}
+    $bios = Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS'
+    if ($bios.SystemManufacturer -cne 'PSina' -or $bios.SystemProductName -cne $expected) {
+        throw 'wrong_machine'
+    }
     $failure = 'setup'
     if ($Mode -eq 'Prepare') {
         try {Send-Record 'prepare'} catch {}
@@ -45,7 +42,8 @@ try {
         & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
         if ($LASTEXITCODE) {throw 'stage_acl'}
         Copy-Item -LiteralPath $PSCommandPath -Destination "$stage\windows-guest.ps1"
-        & tar.exe -xf (Join-Path $PSScriptRoot 'stage.tar') -C $stage
+        $failure = 'extract'
+        & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $PSScriptRoot 'stage.tar') -C $stage
         if ($LASTEXITCODE) {throw 'stage_copy'}
         & "$stage\windows-guest.ps1" -Mode Schedule
         return
@@ -70,13 +68,16 @@ try {
     } while ($setup.SystemSetupInProgress -or $setup.OOBEInProgress)
     $mayStop = $true
     $failure = 'guest_environment'
-    $os = Get-CimInstance Win32_OperatingSystem
-    $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    if ($os.BuildNumber -ne '20348' -or $os.ProductType -ne 3 -or
-        $version.InstallationType -ne 'Server Core' -or $version.EditionID -ne 'ServerStandardEval' -or
-        @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True').Count -ne 0) {
-        throw 'wrong_guest'
+    $os = $null
+    for ($i=0; $i -lt 24 -and !$os; $i++) {
+        try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch {}
+        if (!$os) { Start-Sleep -Seconds 5 }
     }
+    $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    if ($os.BuildNumber -ne '20348' -or $os.ProductType -ne 3) {throw 'wrong_os'}
+    if ($version.InstallationType -ne 'Server Core') {throw 'wrong_type'}
+    if ($version.EditionID -notin @('ServerStandardEval','ServerStandardEvalCor')) {throw 'wrong_edition'}
+    if (@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True').Count -ne 0) {throw 'network'}
     Set-Location -LiteralPath $stage
     $marker = "$stage\awaiting-reboot"
     $before = !(Test-Path -LiteralPath $marker)
@@ -122,7 +123,7 @@ try {
         Stop-Guest '/s'
     }
 } catch {
-    Send-Record "failed $failure"
+    Send-Record "failed ${failure}_$($_.InvocationInfo.ScriptLineNumber)"
     if ($mayStop) { Stop-Guest '/s' }
     exit 1
 }

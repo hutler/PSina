@@ -75,7 +75,7 @@ rc=0
 timeout --kill-after=30s "$limit" qemu-system-x86_64 \
   -machine pc "${accel[@]}" -m 4096 -smp 2,sockets=1,cores=2 \
   -nic none -monitor unix:"$vm/console",server=on,wait=off -display none -serial file:"$vm/evidence.serial" \
-  -uuid "$uuid" -smbios type=1,manufacturer=PSina,product=A09-QEMU,serial="$serial" \
+  -uuid "$uuid" -smbios type=1,manufacturer=PSina,product="$serial",serial="$serial" \
   -rtc base=localtime -boot order=c,once=d \
   -drive file="$vm/os.qcow2",if=ide,index=0,format=qcow2,discard=unmap \
   -drive file="$vm/windows.iso",if=ide,index=2,media=cdrom,format=raw,readonly=on \
