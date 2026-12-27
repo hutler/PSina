@@ -33,6 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "127.0.0.4",
             "127.0.0.5",
             "127.0.0.6",
+            "psina.studio.test",
+            "tasks.studio.test",
+            "smelter.studio.test",
+            "shnir.studio.test",
+            "lode.studio.test",
+            "kb.studio.test",
         ]
         .map(String::from)
         .to_vec(),
