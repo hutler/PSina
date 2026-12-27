@@ -157,3 +157,12 @@ jobs:
       - name: Check both repetitions and record reference failures
         if: always() && !cancelled() && steps.build.outcome == 'success'
         run: node tests/sdk/load/compare.mjs
+      - name: Check two overlapping readers and a waiting revocation
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        run: node tests/sdk/load/locks.mjs | tee "$RUNNER_TEMP/locks.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        with:
+          name: T227-locks-${{ matrix.os }}
+          path: ${{ runner.temp }}/locks.json
+          if-no-files-found: error
