@@ -79,6 +79,8 @@ jobs:
           for profiles in login login,managed,events,widget; do
             node conformance/cli.mjs --profiles "$profiles" -- node example/probe.mjs | tee "$RUNNER_TEMP/a22/$profiles.json"
           done
+      - name: T224 real issuer, mTLS, isolated wikis and signed logout
+        run: node tests/sdk/live.mjs
       - name: Evidence
         run: |
           binary=target/debug/psina
@@ -90,4 +92,109 @@ jobs:
         with:
           name: A22-${{ matrix.os }}
           path: ${{ runner.temp }}/a22/
+          if-no-files-found: error
+
+  operations:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Stage offline products
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          node scripts/m22/pack.mjs
+          (cd target/m22/stage && npm pack --ignore-scripts --offline --silent --pack-destination ..)
+          cargo fetch --locked
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --frozen --bin psina --example lab-cert
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 65118f26c91d9d67b2e18c593a0cc01a0ed9fd47
+          path: prior
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: previous
+        with:
+          key: ops-prior-${{ runner.os }}-65118f26c91d9d67b2e18c593a0cc01a0ed9fd47
+          path: prior/target/debug/psina*
+      - name: Compile the previous release with schema 034
+        if: steps.previous.outputs.cache-hit != 'true'
+        run: cargo build --manifest-path prior/Cargo.toml --locked --quiet --bin psina
+      - name: T226 integrity, offline install, restore and rollback
+        env:
+          PSINA_PRIOR: ${{ github.workspace }}/prior/target/debug/psina${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          node scripts/m22/ops/rehearsal.mjs
+          mkdir "$RUNNER_TEMP/psina-a09"
+          cp -R "$RUNNER_TEMP/m22-kit/delivery" "$RUNNER_TEMP/m22-kit/trusted" "$RUNNER_TEMP/psina-a09/"
+          target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
+          touch "$RUNNER_TEMP/psina-a09/runner-only"
+      - name: Ubuntu offline installer and systemd services
+        if: runner.os == 'Linux'
+        run: |
+          stat -c '%U %G %a' /srv
+          dir="$RUNNER_TEMP/psina-a09"
+          sudo chown root:root "$dir/tls/key.pem"
+          sudo systemd-run --wait --pipe --collect -p IPAddressDeny=any -p IPAddressAllow=localhost \
+            -p WorkingDirectory="$dir" -- "$(command -v node)" "$PWD/scripts/test-install.mjs" "$dir" --disposable-github-vm
+      - name: Windows offline installer and SCM services
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'psina-a09'
+          $node=Join-Path $dir 'offline-node.exe'
+          Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination $node
+          icacls.exe "$dir\tls\key.pem" /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'
+          if ($LASTEXITCODE) {throw 'cannot protect input'}
+          $programs=@($node,"$dir\delivery\bin\psina-server.exe")
+          $programs+=@('bin\psina-server.exe','bin\psina.exe','bin\node.exe','postgres\bin\initdb.exe','postgres\bin\pg_ctl.exe','postgres\bin\postgres.exe') |
+            ForEach-Object {Join-Path 'C:\Program Files\PSina\payload' $_}
+          $group='PSina-offline-'+[guid]::NewGuid().ToString()
+          try {
+            Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name,Enabled | Out-String | Write-Output
+            foreach ($program in $programs) {
+              New-NetFirewallRule -Group $group -DisplayName $group -Direction Outbound -Program $program -Action Block -Profile Any -RemoteAddress '1.0.0.0-126.255.255.255','128.0.0.0-223.255.255.255','2000::/3','fc00::/7','fe80::/10' | Out-Null
+            }
+            if ((Get-NetFirewallRule -Group $group -PolicyStore ActiveStore).Count -ne $programs.Count) {throw 'missing isolation'}
+            & $node scripts/test-install.mjs $dir --disposable-github-vm
+            if ($LASTEXITCODE) {throw 'offline check failed'}
+          } finally {
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          }
+      - name: Record service checks
+        run: |
+          cp "$RUNNER_TEMP/psina-a09/evidence/report.json" "$RUNNER_TEMP/a22/ops/services.json"
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A22-ops-${{ matrix.os }}
+          path: ${{ runner.temp }}/a22/ops/
           if-no-files-found: error

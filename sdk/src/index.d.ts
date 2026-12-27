@@ -131,7 +131,7 @@ interface View extends Query {event:ActivityEvent}
 export interface ActivityProduct {
   generation?(person:string):string|number;
   resolve(input:Resolve):MaybeAsync<string[]>;
-  view(input:View):MaybeAsync<{type:string;[key:string]:unknown}>;
+  view(input:View):MaybeAsync<{type:string;[key:string]:unknown}|null>;
 }
 export function listenSource(options:TLS & {
   feed:{binding:Binding;relay(outbox:Outbox):Promise<unknown>};product:ActivityProduct;outbox:Outbox;
@@ -141,7 +141,7 @@ export function remoteSource(options:TLS & {origin:string;binding:Binding;server
   binding:Binding;
   pull(journal:Journal,reset?:boolean):Promise<QueueStatus|null>;
   resolve(input:Resolve & {session:string}):Promise<string[]>;
-  view(input:View & {session:string}):Promise<{type:string;[key:string]:unknown}>;
+  view(input:View & {session:string}):Promise<{type:string;[key:string]:unknown}|null>;
   path(event:ActivityEvent):string|null;
   close():void;
 };
