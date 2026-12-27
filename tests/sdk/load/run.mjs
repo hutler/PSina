@@ -140,6 +140,33 @@ async function probePlan(db,out){
     }
     save(join(out,'plan.json'),samples);
   }finally{await db.admin.query('ROLLBACK');}
+  // Isolate planning cost in brand new sessions with the schema owner's
+  // ordinary permissions. The same assignments must be returned each time.
+  const planning=[];
+  let baseline;
+  for(const [name,option] of [
+    ['default',null],['noJit','SET LOCAL jit=off'],
+    ['join4','SET LOCAL join_collapse_limit=4'],['join1','SET LOCAL join_collapse_limit=1'],
+    ['generic','SET LOCAL plan_cache_mode=force_generic_plan'],['defaultAgain',null]
+  ]){
+    const client=await db.connect('psina_migrator',db.migratorPassword);
+    try{
+      await client.query('BEGIN READ ONLY');
+      if(option)await client.query(option);
+      const {rows:[settings]}=await client.query(`SELECT current_setting('join_collapse_limit') AS joins,
+        current_setting('jit') AS jit,pg_jit_available() AS available,current_setting('plan_cache_mode') AS mode`);
+      const elapsed=[];
+      for(let i=0;i<3;i++){
+        const start=performance.now();
+        const {rows:[{plan}]}=await client.query("SELECT psina.adapter_plan('files-a')::text AS plan");
+        elapsed.push(Math.ceil(performance.now()-start));
+        baseline??=plan;
+        check(plan===baseline,'planning_changed_result');
+      }
+      planning.push({name,settings,elapsed});
+    }finally{await client.end();}
+  }
+  save(join(out,'planning.json'),planning);
 }
 async function measure(name,lab,files){
   const out=join(root,name);
