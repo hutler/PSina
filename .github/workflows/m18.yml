@@ -4,6 +4,10 @@ on:
     branches: ['m18/**']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      activity:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -17,6 +21,7 @@ jobs:
     uses: ./.github/workflows/m16-products.yml
     with:
       development: true
+      activity: ${{ inputs.activity || false }}
       os: ${{ matrix.os }}
       candidate: M17-${{ matrix.os }}
   compatibility:

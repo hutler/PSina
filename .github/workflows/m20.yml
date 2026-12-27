@@ -6,6 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  regression:
+    uses: ./.github/workflows/m19.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      activity: true
   profile:
     strategy:
       fail-fast: false
@@ -25,8 +32,6 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: F20 timing and outage
-        env:
-          ACTIVITY_QUICK: '1'
         run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/a20-load"
@@ -61,8 +66,13 @@ jobs:
         run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
           node --version
+          mkdir -p "$RUNNER_TEMP/a20"
+          sha256sum activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs \
+            workspace/public/* schemas/extensions/activity*.json > "$RUNNER_TEMP/a20/inputs.txt"
+          for file in activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs workspace/public/*.js; do
+            node --check "$file"
+          done
           node tests/activity/contract.mjs
-          sha256sum activity/contract.mjs schemas/extensions/activity*.json
       - name: T202 commit, retry, gaps, conflict and recovery
         run: node tests/activity/journal.mjs
       - name: T203 visibility and safe presentation
@@ -109,6 +119,7 @@ jobs:
       - name: Confirm identical components
         if: always() && steps.build.outcome == 'success'
         run: |
+          sha256sum --check "$RUNNER_TEMP/a20/inputs.txt"
           sha256sum --check "$RUNNER_TEMP/a20/sha256.txt"
           git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

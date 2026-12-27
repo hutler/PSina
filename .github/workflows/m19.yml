@@ -3,11 +3,18 @@ on:
   push:
     branches: ['m19/**']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      activity:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   regression:
     uses: ./.github/workflows/m18.yml
+    with:
+      activity: ${{ inputs.activity || false }}
     permissions:
       contents: read
       actions: read
