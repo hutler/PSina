@@ -3,6 +3,7 @@ import {randomBytes,createHmac} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
+import {createInterface} from 'node:readline';
 import {homedir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {profile} from '../../messenger/profile.mjs';
@@ -35,7 +36,7 @@ async function owner(base,secret){
   const {access_token:admin}=await emergency();
   return {admin,emergency};
 }
-export async function withSynapse(ctx,element,test){
+export async function withSynapse(ctx,element,test,{recovery=false}={}){
   const {lab,pair,origin}=ctx;
   const portServer=createServer();
   portServer.listen(0,'127.0.0.1');
@@ -55,17 +56,30 @@ export async function withSynapse(ctx,element,test){
     rc_login:{address:{per_second:10,burst_count:50},account:{per_second:5,burst_count:15}},
     ca:lab.ca.toString(),secret:pair.client_secret
   };
+  if(recovery)config.psina_chat_recovery=true;
   const script=readFileSync(new URL('./server.py',import.meta.url)).toString('base64');
   const python=['-c',"import base64;exec(base64.b64decode('"+script+"'))"];
   const vm=process.platform==='win32';
-  const child=vm?await guest(config,port):
-    spawn(homedir()+'/psina-synapse/bin/python',python);
+  let command;
+  function attach(output,input){
+    const messages=createInterface({input,crlfDelay:Infinity});
+    messages.on('error',()=>messages.close());
+    command=async line=>{
+      const reply=once(messages,'line',{signal:AbortSignal.timeout(60000)});
+      output.write(line+'\n');
+      return (await reply)[0];
+    };
+  }
+  const child=vm?await guest(config,port,recovery?attach:undefined):
+    spawn(homedir()+'/psina-synapse/bin/python',python,
+      recovery?{stdio:['pipe','pipe','pipe','pipe']}:undefined);
+  if(!vm && recovery)attach(child.stdin,child.stdio[3]);
   let log='';
   for(const stream of [child.stderr,child.stdout])stream.on('data',data=>{log=(log+data.toString()).slice(-80000);});
   child.stdin.on('error',()=>{});
   const done=once(child,'close');
   if(!vm)child.stdin.write(JSON.stringify(config)+'\n');
-  try{
+  async function ready(){
     const deadline=Date.now()+(vm?180000:60000);
     let up=false;
     while(Date.now()<deadline){
@@ -80,11 +94,23 @@ export async function withSynapse(ctx,element,test){
       await delay(250);
     }
     if(!up)throw Error('synapse_start');
+  }
+  async function snapshot(){
+    const saved=await command('snapshot');
+    if(!/^snapshot [0-9a-f]{64}$/.test(saved))throw Error('synapse_snapshot');
+    const restore='restore '+saved.slice(9);
+    return async()=>{
+      if(await command(restore)!==restore)throw Error('synapse_restore');
+      await ready();
+    };
+  }
+  try{
+    await ready();
     const account=await owner(base,shared);
     const version=await api(base,'/_synapse/admin/v1/server_version',account.admin);
     if(version.server_version!=='1.167.1')throw Error('synapse_version');
     console.log('Synapse 1.167.1 ready');
-    return await test({base,...account});
+    return await test({base,...account,...(recovery?{snapshot}:{})});
   }catch(error){
     // Never print Synapse log lines, exception messages or request parameters.
     const hints=['CERTIFICATE_VERIFY_FAILED','ConfigError','ConnectionRefused','InvalidClaim',

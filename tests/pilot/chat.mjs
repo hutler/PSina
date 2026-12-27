@@ -45,10 +45,12 @@ async function exercise(ctx,browser,server,proof,artist,test){
   const {base,admin,emergency}=server;
   const db=new DatabaseSync(join(lab.db.root,'pilot-chat.sqlite'));
   const devices=[];
-  let gate,offline=false,current,previousCookie;
+  let gate,offline=false,current,previousCookie,recover;
   try{
-    gate=await front({origin,element:browser.element,base,cert:pem(lab,'cert'),key:pem(lab,'key')});
-    const op=operator({db,installation,issuer:lab.base,clientId:proof.linkPair.client_id,admin,base});
+    const open=()=>front({origin,element:browser.element,base,cert:pem(lab,'cert'),key:pem(lab,'key')});
+    gate=await open();
+    const options={db,installation,issuer:lab.base,clientId:proof.linkPair.client_id,admin,base};
+    const op=operator(options);
     const flows=await exchange(origin+'/_matrix/client/v3/login',lab.ca,'GET');
     assert.equal(flows.status,200);
     assert.deepEqual(JSON.parse(flows.raw).flows.map(f=>f.type).sort(),['m.login.sso','m.login.token']);
@@ -70,12 +72,16 @@ async function exercise(ctx,browser,server,proof,artist,test){
           ...(entry.refreshToken?{refresh_token:entry.refreshToken}:{})});
         current=person;
         previousCookie=person.client.cookie;
-        return {workspace,userVerified:true,sync:true};
       }finally{
         // Close the private Chrome profile, leaving the real Matrix device
         // tokens intact for subsequent checks. No credentials leave this scope.
         await entry.close();
       }
+      if(server.snapshot && devices.length===2){
+        const {checkpointChat}=await import('./chat-restore.mjs');
+        recover=await checkpointChat({server,lab,origin,devices,mxid,options});
+      }
+      return {workspace,userVerified:true,sync:true};
     }
 
     async function closePortal(){
@@ -110,7 +116,21 @@ async function exercise(ctx,browser,server,proof,artist,test){
         inventory.total===0 && inventory.devices.length===0);
       const elapsedMs=Math.ceil(performance.now()-began);
       assert.ok(elapsedMs<=300000);
-      return {devices:devices.length,locked:true,emergency:true,confirmed:true,elapsedMs};
+      const report={devices:devices.length,locked:true,emergency:true,confirmed:true,elapsedMs};
+      if(process.env.PSINA_RESTORE_CHAT==='1'){
+        assert.ok(recover);
+        const restored=await recover(gate,order);
+        await gate.close();
+        gate=undefined;
+        gate=await open();
+        assert.equal((await exchange(origin+'/_matrix/client/v3/login',lab.ca,'GET')).status,200);
+        for(const {access_token} of devices){
+          const rejected=await exchange(origin+who,lab.ca,'GET',{Authorization:'Bearer '+access_token});
+          assert.ok(rejected.status===401 && JSON.parse(rejected.raw).errcode==='M_UNKNOWN_TOKEN');
+        }
+        report.restore={...restored,edgeRechecked:true};
+      }
+      return report;
     }
     return await test({login,closePortal,deny});
   }finally{
@@ -128,6 +148,7 @@ export async function withChat(ctx,test){
     redirectUri:proof.linkOrigin+'/callback'});
   try{
     return await withBrowser(chat,browser=>withSynapse(chat,browser.element,
-      server=>exercise(chat,browser,server,proof,artist,test)));
+      server=>exercise(chat,browser,server,proof,artist,test),
+      {recovery:process.env.PSINA_RESTORE_CHAT==='1'}));
   }finally{await listener.close();}
 }

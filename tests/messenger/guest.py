@@ -39,4 +39,4 @@ async def serve():
 
 # Start the relay before Synapse performs discovery.
 threading.Thread(target=asyncio.run, args=(serve(),), daemon=True).start()
-runpy.run_path("/server.py", init_globals={"options": options})
+runpy.run_path("/server.py", init_globals={"options": options, "control_channel": channel})

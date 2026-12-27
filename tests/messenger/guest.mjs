@@ -5,7 +5,7 @@ import {createServer,connect} from 'node:net';
 import {once} from 'node:events';
 import {join} from 'node:path';
 
-export async function guest(config,port){
+export async function guest(config,port,onControl){
   const issuer=Number(new URL(config.oidc_providers[0].issuer).port);
   const control=createServer();
   const sockets=new Set();
@@ -34,6 +34,7 @@ export async function guest(config,port){
         if(data.toString()!=='pilot-ready\n')return socket.destroy();
         control.close();
         socket.write(JSON.stringify(config)+'\n');
+        onControl?.(socket,socket);
         console.log('Private Linux guest ready');
       });
     });
