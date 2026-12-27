@@ -23,11 +23,11 @@ export async function front({origin,element,base,key,cert,observeLogout}){
   if(![origin,element].every(o=>new URL(o).origin===o && o.startsWith('https://')) ||
     origin===element || target.origin!==base || target.protocol!=='http:' ||
     target.hostname!=='127.0.0.1')throw Error('config');
-  let active=true;
+  let active=true,logoutOnly=false;
   const server=createServer({key,cert,minVersion:'TLSv1.2'},async(req,res)=>{
     const stop=(status=403)=>{if(!res.headersSent)res.writeHead(status,{'Cache-Control':'no-store'});res.end();};
     try{
-      if(!active)return stop(503);
+      if(!active && !(logoutOnly && req.method==='POST' && req.url===back))return stop(503);
       if(req.headers.host!==publicURL.host || !req.url.startsWith('/'))return stop();
       const url=new URL(req.url,origin),path=url.pathname,method=req.method;
       if(url.origin!==origin || path!==req.url.split('?')[0] || /%2e|%5c|%00/i.test(path))return stop();
@@ -83,6 +83,7 @@ export async function front({origin,element,base,key,cert,observeLogout}){
   });
   server.listen(Number(publicURL.port||443),publicURL.hostname);
   await once(server,'listening');
-  return {pause(){active=false;server.closeAllConnections();},
+  return {pause(){active=false;logoutOnly=false;server.closeAllConnections();},
+    resumeLogout(){if(active)throw Error('not_paused');logoutOnly=true;},
     async close(){const done=once(server,'close');server.close();server.closeAllConnections();await done;}};
 }

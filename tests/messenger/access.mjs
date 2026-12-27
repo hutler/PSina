@@ -166,7 +166,17 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
       const removed = await op.unlink({mxid,id});
       check(removed.unlinked && !removed.unlocked,'unlink');
       await closed(mxid,true);
+      let recoveredMs;
       if (offline) {
+        gate.resumeLogout();
+        for(;;){
+          const queue=await grants(person);
+          if(queue.length && queue.every(r=>r.revoked && r.acked))break;
+          check(elapsed(started)<60000,'pending_delivery');
+          await delay(250);
+        }
+        recoveredMs=elapsed(started);
+        check((await exchange(ctx.origin+login,ctx.lab.ca,'GET')).status===503,'closed_during_recovery');
         const released = await op.unlock({mxid,id});
         check(released.unlocked,'return');
         await closed(mxid,false);
@@ -177,8 +187,8 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
       }
       for (const device of sessions) await oldToken(device);
       const acknowledgements = (await fresh()).filter(row=>row.acked).length;
-      if (offline) assert.equal(acknowledgements,0);
-      return {devices:count,newLogin,changedMs,pendingMs,retryMs,confirmedMs,deviceDenialMs,verifiedMs,
+      if (offline) assert.equal(acknowledgements,count);
+      return {devices:count,newLogin,changedMs,pendingMs,retryMs,confirmedMs,deviceDenialMs,verifiedMs,recoveredMs,
         confirmed:true,remainingDevices:0,unlinked:true,unlocked:offline,replaySafe:true,
         queued:after.length,acknowledgements,
         successfulCallbacksInWindow:receipts.slice(receiptOffset).filter(r=>r.status === 200).length};

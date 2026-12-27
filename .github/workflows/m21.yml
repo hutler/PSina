@@ -24,6 +24,32 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          rustup component add clippy rustfmt
+          rustc -Vv
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --bin psina --example lab-cert
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
       - name: T211 verify the upstream Element Web archive
         run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
@@ -54,33 +80,25 @@ jobs:
       - name: T211 isolate Linux service on Ubuntu
         if: runner.os == 'Linux'
         run: bash tests/messenger/setup.sh
-      - run: |
-          npm ci --no-audit --no-fund --ignore-scripts
-          rustup component add clippy rustfmt
-          rustc -Vv
-          rustc -V > compiler.txt
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        id: deps
-        with:
-          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
-          path: |
-            target/debug/build
-            target/debug/deps
-            target/debug/.fingerprint
-      - name: Validate OpenAPI and build the issuer
-        id: build
-        run: |
-          node scripts/openapi.mjs
-          cargo build --locked --quiet --bin psina --example lab-cert
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: steps.deps.outputs.cache-hit != 'true'
-        with:
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-          path: |
-            target/debug/build
-            target/debug/deps
-            target/debug/.fingerprint
       - name: Verify the isolated issuer and homeserver
         run: |
           for file in messenger/*.mjs tests/messenger/*.mjs; do node --check "$file"; done
+          mkdir -p "$RUNNER_TEMP/a21"
+          binary=target/debug/psina
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          sha256sum "$binary" messenger/*.mjs tests/messenger/* schemas/extensions/messenger.json \
+            workspace/*.mjs workspace/public/* examples/oidc/client.mjs > "$RUNNER_TEMP/a21/inputs.txt"
           node tests/messenger/pilot.mjs
+      - name: A03 original issuer and existing client regression
+        run: |
+          node --test scripts/test-oidc-client.mjs
+          node scripts/test-oidc-sql.mjs
+          node scripts/test-oidc.mjs
+          node scripts/test-oidc-browser.mjs
+          sha256sum --check "$RUNNER_TEMP/a21/inputs.txt"
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A21-${{ matrix.os }}
+          path: ${{ runner.temp }}/a21/
+          if-no-files-found: error
