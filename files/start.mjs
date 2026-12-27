@@ -4,7 +4,7 @@ import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { Pool } from 'pg';
-import { bytes, privatePath } from '../scripts/operations/operator.mjs';
+import { bytes, privatePath, Refusal } from '../scripts/operations/operator.mjs';
 import { createAuthority } from './authority.mjs';
 import { scan } from './scan.mjs';
 import { startFiles } from './server.mjs';
@@ -102,4 +102,9 @@ async function main() {
 }
 
 try { await main(); }
-catch { console.error('{"error":"files_start_failed"}'); process.exitCode=1; }
+catch (err) {
+  const reason=err instanceof Refusal && ['unsafe_acl','unsafe_path','unsafe_file'].includes(err.message)
+    ? err.message : err.message==='invalid_config' ? 'invalid_config' : 'files_start_failed';
+  console.error(JSON.stringify({error:reason}));
+  process.exitCode=1;
+}

@@ -34,6 +34,9 @@ jobs:
           package-manager-cache: false
       - run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          for file in files/*.mjs files/checker/*.mjs files/public/*.js tests/files/*.mjs scripts/package-files.mjs; do
+            node --check "$file"
+          done
           npm ci --no-audit --no-fund --ignore-scripts
           npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
           rustup component add clippy rustfmt

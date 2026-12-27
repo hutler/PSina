@@ -52,6 +52,16 @@ function configure(ctx,storage){
 async function run(profile,task){
   const env=Object.fromEntries(Object.entries(process.env)
     .filter(([name])=>/^(systemroot|windir|comspec|temp|tmp|tmpdir|userprofile|home)$/i.test(name)));
+  if(process.platform==='win32'){
+    // Load only inbox cmdlets (Get-Acl). No npm, user modules or checkout on PATH.
+    const system=join(process.env.SystemRoot,'System32');
+    const shell=join(system,'WindowsPowerShell','v1.0');
+    env.PATH=[system,process.env.SystemRoot,shell].join(';');
+    env.PSModulePath=join(shell,'Modules');
+    for(const name of ['ProgramFiles','ProgramData','APPDATA','LOCALAPPDATA','PATHEXT','SystemDrive']){
+      if(process.env[name])env[name]=process.env[name];
+    }
+  }
   const child=spawn(process.execPath,['--no-global-search-paths','files/start.mjs',profile,'--supervised'],
     {cwd:root,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   const close=once(child,'close');
@@ -79,6 +89,10 @@ async function run(profile,task){
     child.stdin.end();
     const [code]=await close;
     clearTimeout(kill);
+    if(code!==0){
+      const reason=diagnostics.match(/"error":"(files_start_failed|unsafe_acl|unsafe_path|unsafe_file|invalid_config)"/);
+      console.error(JSON.stringify({exit:code,reason:reason?.[1]??'child_failed'}));
+    }
     assert.equal(code,0);
   }
   for await(const line of output)last=parse(line);

@@ -70,13 +70,13 @@ export function transfers({store,project,now=Date.now,hours=[1,24,168]}) {
     const start=performance.now();
     const lookup=async()=>{
       const row=await store.tx(async (client,epoch)=>{
-      const {rows:[r]}=await client.query(projection+
-        ' WHERE s.id=$1 AND s.recipient=$2 AND s.project=$3',[id,actor,project]);
-      if(r && r.revoked_at===null && Number(r.expires_at)<=now()){
-        await client.query('UPDATE files.shares SET revoked_at=expires_at WHERE id=$1 AND revoked_at IS NULL',[id]);
-        return null;
-      }
-      return r && active(r,epoch,now())?r:null;
+        const {rows:[r]}=await client.query(projection+
+          ' WHERE s.id=$1 AND s.recipient=$2 AND s.project=$3',[id,actor,project]);
+        if(r && r.revoked_at===null && Number(r.expires_at)<=now()){
+          await client.query('UPDATE files.shares SET revoked_at=expires_at WHERE id=$1 AND revoked_at IS NULL',[id]);
+          return null;
+        }
+        return r && active(r,epoch,now())?r:null;
       });
       requireThat(row);
       return row;

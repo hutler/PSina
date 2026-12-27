@@ -82,8 +82,8 @@ async function run(ctx){
   };
   const {id,challenge}=await adapter('begin-link');
   await mutate(guest,'/link/prove',{id,challenge},404);
-  const proof={'Idempotency-Key':randomUUID()};
-  for(let n=0;n<2;n++)assert.equal((await mutate(member,'/link/prove',{id,challenge},200,proof)).id,id);
+  const proofHeaders={'Idempotency-Key':randomUUID()};
+  for(let n=0;n<2;n++)assert.equal((await mutate(member,'/link/prove',{id,challenge},200,proofHeaders)).id,id);
   assert.equal(await linked(),false);
   await adapter('consent',{id,accept:true,local_id:people.admin.id});
   const activate={'Idempotency-Key':randomUUID()};
