@@ -1,5 +1,7 @@
 // T194. Run as a standalone integration check on the M19 lab build.
 import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import { createClient } from '../../examples/oidc/client.mjs';
 import { createAuthority } from '../../files/authority.mjs';
 import { peer } from '../../scripts/mtls.mjs';
@@ -87,6 +89,9 @@ await withIdentity(async ctx=>{
   await ctx.pause();
   await denied(check(upload));
   await check.sync();
-  console.log(JSON.stringify({test:'T194',oidc:true,mtls:true,projectIsolation:true,
-    livePair:true,rehireChangedGeneration:true,mfaChecked:true,offlineDenied:true,pauseDenied:true}));
+  const report=JSON.stringify({test:'T194',commit:process.env.GITHUB_SHA,os:process.platform,
+    oidc:true,mtls:true,projectIsolation:true,livePair:true,rehireChangedGeneration:true,
+    mfaChecked:true,offlineDenied:true,pauseDenied:true});
+  writeFileSync(join(process.env.RUNNER_TEMP,'a19','rights.json'),report);
+  console.log(report);
 });

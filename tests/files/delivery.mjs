@@ -155,6 +155,9 @@ async function run(ctx){
     assert.equal((await get(reader,item.id,{},'HEAD')).status,200);
     clock+=1000;
     await deny(reader,item.id);
+    clock-=1000;
+    closed(await get(reader,item.id));
+    clock+=1000;
     const repeat=await create(file,hours,ilya.id,key);
     assert.ok(repeat.id===item.id && repeat.expires===item.expires && repeat.state==='expired');
     const fresh=await create(file,hours);

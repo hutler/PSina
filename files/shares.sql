@@ -42,8 +42,10 @@ BEGIN
   -- When importing a snapshot the events are restored separately.
   IF TG_OP='UPDATE' OR (SELECT verified FROM files.control) THEN
     INSERT INTO files.share_events(share_id,action,actor,happened_at,policy_version)
-    VALUES(NEW.id,CASE WHEN TG_OP='UPDATE' THEN 'share.revoked' ELSE 'share.created' END,
-      CASE WHEN TG_OP='UPDATE' AND NEW.epoch<>(SELECT epoch FROM files.control)
+    VALUES(NEW.id,CASE WHEN TG_OP='INSERT' THEN 'share.created'
+      WHEN NEW.revoked_at>=NEW.expires_at THEN 'share.expired' ELSE 'share.revoked' END,
+      CASE WHEN TG_OP='UPDATE' AND (NEW.epoch<>(SELECT epoch FROM files.control)
+          OR NEW.revoked_at>=NEW.expires_at)
         THEN 'maintenance' ELSE NEW.owner END,
       coalesce(NEW.revoked_at,NEW.created_at),NEW.policy_version);
   END IF;

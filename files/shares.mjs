@@ -14,12 +14,20 @@ const metadata=r=>({id:r.id,file:r.version_id,name:r.name,size:Number(r.size),
 export function transfers({store,project,now=Date.now,hours=[1,24,168]}) {
   requireThat(Array.isArray(hours)&&hours.includes(24)&&hours.every(h=>[1,24,168].includes(h)),'configuration');
   const view=(r,epoch)=>({id:r.id,expires:iso(r.expires_at),state:
-    active(r,epoch,now())?'active':r.revoked_at!==null||r.withdrawn?'revoked':'expired'});
+    active(r,epoch,now())?'active':r.revoked_at!==null&&Number(r.revoked_at)<Number(r.expires_at)?'revoked':'expired'});
+  // Commit expiration independently of the refused read. A clock correction
+  // or replay of the original creation request must not revive this ID.
+  async function expire(actor){
+    await store.tx(client=>client.query(`UPDATE files.shares SET revoked_at=expires_at
+      WHERE project=$1 AND (owner=$2 OR recipient=$2) AND revoked_at IS NULL AND expires_at<=$3`,
+      [project,actor,now()]));
+  }
 
   async function create({actor,check},body,key) {
     const {file,recipient,hours:duration=24}=body;
     requireThat(Object.keys(body).every(k=>['file','recipient','hours'].includes(k)) &&
       uuid(file) && typeof recipient==='string' && hours.includes(duration),'invalid_request');
+    await expire(actor);
     return store.tx(async (client,epoch)=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,19))',[actor+':'+key]);
       const {rows:[v]}=await client.query(`SELECT expires_at FROM files.versions
@@ -60,12 +68,19 @@ export function transfers({store,project,now=Date.now,hours=[1,24,168]}) {
   // *after* the remote decision so a concurrent withdrawal wins.
   async function authorize({actor,check},id) {
     const start=performance.now();
-    const lookup=()=>store.tx(async (client,epoch)=>{
+    const lookup=async()=>{
+      const row=await store.tx(async (client,epoch)=>{
       const {rows:[r]}=await client.query(projection+
         ' WHERE s.id=$1 AND s.recipient=$2 AND s.project=$3',[id,actor,project]);
-      requireThat(r && active(r,epoch,now()));
-      return r;
-    });
+      if(r && r.revoked_at===null && Number(r.expires_at)<=now()){
+        await client.query('UPDATE files.shares SET revoked_at=expires_at WHERE id=$1 AND revoked_at IS NULL',[id]);
+        return null;
+      }
+      return r && active(r,epoch,now())?r:null;
+      });
+      requireThat(row);
+      return row;
+    };
     const first=await lookup();
     const decision=await check('file.read',first.owner,actor);
     const r=await lookup();
@@ -78,6 +93,7 @@ export function transfers({store,project,now=Date.now,hours=[1,24,168]}) {
   async function dashboard(session,people) {
     const {actor,check}=session;
     const person=await check('session');
+    await expire(actor);
     async function visible(fn,empty) {
       try{return await fn();}
       catch(error){if(error.message==='denied')return empty;throw error;}
