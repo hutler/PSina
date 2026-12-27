@@ -44,6 +44,37 @@ impl AdapterDb {
     }
 }
 
+// Dedicated adapter route. The installation comes from the authenticated
+// channel and URL. The JSON copy must agree and cannot select another tenant.
+pub async fn smelter_m10(
+    db: &AdapterDb,
+    id: &str,
+    fingerprint: &str,
+    body: Value,
+) -> Result<Value, ()> {
+    if body["installation"].as_str() != Some(id)
+        || !matches!(
+            body["action"].as_str(),
+            Some("capabilities" | "origin-check")
+        )
+    {
+        return Err(());
+    }
+    let client = database::open(&db.config).await.map_err(|_| ())?;
+    let row = client
+        .query_one(
+            "SELECT psina.smelter_m10_rpc($1,$2,$3::text::jsonb)::text",
+            &[&id, &fingerprint, &body.to_string()],
+        )
+        .await
+        .map_err(|_| ())?;
+    let value = row
+        .try_get::<_, Option<&str>>(0)
+        .map_err(|_| ())?
+        .ok_or(())?;
+    serde_json::from_str(value).map_err(|_| ())
+}
+
 pub async fn dispatch(
     db: &AdapterDb,
     id: &str,

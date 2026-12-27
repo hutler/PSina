@@ -48,6 +48,7 @@ const SCRIPTS: &[&str] = &[
     include_str!("../migrations/044_file_planning.sql"),
     include_str!("../migrations/045_parallel_checks.sql"),
     include_str!("../migrations/046_shnir_detail.sql"),
+    include_str!("../migrations/047_smelter_m10.sql"),
 ];
 
 pub async fn open(db: &Config) -> Result<Client, tokio_postgres::Error> {
