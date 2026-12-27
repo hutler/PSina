@@ -5,8 +5,8 @@ import {validateBinding,validateEvent,removed,identifier} from './contract.mjs';
 
 const retention = 30*86400000;
 const empty = Object.freeze([]);
-const applySnapshot = Symbol('apply verified source snapshot');
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const objectKey = e => digest([e.object_type,e.object_id]);
 function need(ok,code='invalid_event') { if (!ok) throw Error(code); }
 function scopeOf(binding,side) {
   const {studio,installation,project,source} = validateBinding(binding);
@@ -23,6 +23,38 @@ function batch(events,binding) {
       && Number.isFinite(Date.parse(event.occurred_at)));
     return Object.freeze(event);
   });
+}
+function exact(value,keys) {
+  need(value && Object.getPrototypeOf(value) === Object.prototype
+    && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value,k)),'snapshot');
+}
+function validateSnapshot(s,binding,snapshot) {
+  exact(snapshot,['channel','stream','sequence','rows']);
+  const {channel,stream,sequence,rows} = snapshot;
+  need(channel === s.channel && identifier(stream) && Number.isSafeInteger(sequence) && sequence >= 0
+    && Array.isArray(rows) && (sequence === 0 || rows.length > 0),'snapshot');
+  const objects = new Map(), positions = new Set(), ids = new Set();
+  for (const row of rows) {
+    exact(row,['object','version','gone','value']);
+    const {object,version,gone,value} = row;
+    need(typeof object === 'string' && object.startsWith(channel+'.') &&
+      /^[0-9a-f]{64}$/.test(object.slice(65)) && Number.isSafeInteger(version)
+      && version > 0 && (gone === 0 || gone === 1),'snapshot');
+    const key = object.slice(65);
+    need(!objects.has(key),'snapshot');
+    let event = null;
+    if (value !== null) {
+      need(typeof value === 'string' && Buffer.byteLength(value) <= 8192,'snapshot');
+      event = validateEvent(JSON.parse(value),binding);
+      need(value === JSON.stringify(event) && event.stream_id === stream && event.sequence <= sequence
+        && !positions.has(event.sequence) && !ids.has(event.event_id) && objectKey(event) === key
+        && event.object_version === version && Number(removed(event)) === gone,'snapshot');
+      positions.add(event.sequence);
+      ids.add(event.event_id);
+    }
+    objects.set(key,{event,version,gone});
+  }
+  return objects;
 }
 
 function storage(db,side,{now=Date.now}={}) {
@@ -132,7 +164,7 @@ function storage(db,side,{now=Date.now}={}) {
   function project(s,e,at) {
     const expires = Math.min(at,Date.parse(e.occurred_at))+retention;
     const gone = removed(e);
-    merge(s,digest([e.object_type,e.object_id]),e.object_version,Number(gone),expires > at ? expires : 0,
+    merge(s,objectKey(e),e.object_version,Number(gone),expires > at ? expires : 0,
       expires > at && (!gone || side === 'source') ? JSON.stringify(e) : null);
   }
   function clean() {
@@ -223,26 +255,41 @@ export function createJournal(db,options) {
   // Only the authenticated source sync path can submit a complete cut.
   // Missing rows disappear atomically. An unfinished or stale cut cannot
   // advance the confirmed position, reopen a retired stream or lift a gap.
-  function reconcile(binding,{stream,sequence,rows}) {
+  function apply(binding,snapshot) {
     const s = a.scope(binding);
+    const objects = validateSnapshot(s,binding,snapshot);
+    const {stream,sequence} = snapshot;
     return a.transaction(() => {
+      a.sql('SAVEPOINT verify_snapshot').run();
       const h = a.head(s);
-      if (stream !== h.stream) a.rotate(s,h,stream);
+      const changed = stream !== h.stream;
+      if (changed) a.rotate(s,h,stream);
       need(sequence >= h.highest,'stale_snapshot');
+      const prior = a.sql('SELECT object,version,gone FROM activity_frontier WHERE scope=?').all(s.key);
+      for (const old of prior) {
+        const row = objects.get(old.object);
+        need((!row && changed) || (row && (row.version > old.version ||
+          (row.version === old.version && row.gone >= old.gone))),'stale_snapshot');
+      }
+      for (const {event} of objects.values()) {
+        if (event && a.remember(s,event) === 'conflict') {
+          // Keep the alert and the fence, never a partial set of receipts
+          // or the generation change from the conflicted snapshot.
+          a.sql('ROLLBACK TO verify_snapshot').run();
+          a.sql('RELEASE verify_snapshot').run();
+          const previous = a.head(s,stream);
+          a.remember(s,event);
+          previous.blocked = 1;
+          a.persist(s,previous);
+          return receipt(s,previous,true);
+        }
+      }
+      a.sql('RELEASE verify_snapshot').run();
       a.sql('UPDATE activity_frontier SET value=NULL WHERE scope=?').run(s.key);
-      for (let i=0;i<rows.length;i+=100) {
-        const part = rows.slice(i,i+100);
-        const live = [];
-        for (const row of part) {
-          if (row.value) live.push(JSON.parse(row.value));
-          else a.merge(s,row.object,row.version,row.gone,0,null);
-        }
-        if (!live.length) continue;
-        for (const e of batch(live,binding)) {
-          need(e.stream_id === stream && e.sequence <= sequence,'stale_snapshot');
-          need(a.remember(s,e) !== 'conflict','conflict');
-          a.project(s,e,a.now());
-        }
+      const at = a.now();
+      for (const [object,row] of objects) {
+        if (row.event) a.project(s,row.event,at);
+        else a.merge(s,object,row.version,row.gone,0,null);
       }
       a.sql('UPDATE activity_frontier SET expires=0 WHERE scope=? AND value IS NULL').run(s.key);
       h.highest = h.position = sequence;
@@ -251,8 +298,7 @@ export function createJournal(db,options) {
       return receipt(s,h);
     });
   }
-  return Object.freeze({accept,list,clean:() => { cache.clear(); return a.clean(); },
-    issues:a.issues,[applySnapshot]:reconcile});
+  return Object.freeze({accept,list,clean:() => { cache.clear(); return a.clean(); },issues:a.issues,apply});
 }
 
 export function createOutbox(db,{limit=4096,now=Date.now}={}) {
@@ -346,19 +392,22 @@ export function createOutbox(db,{limit=4096,now=Date.now}={}) {
     });
   }
   const ack = (binding,receipt) => confirm(binding,receipt,false);
-  function sync(binding,journal) {
+  function snapshot(binding) {
     a.sweep();
     const s = a.scope(binding);
     // Materialize the cut before delivering it. New commits during delivery
     // are not included in its acknowledgement and remain queued or flagged.
-    const snapshot = a.transaction(() => {
+    return a.transaction(() => {
       const h = a.head(s);
       need(h.stream,'generation');
       const rows = a.sql('SELECT object,version,gone,value FROM activity_frontier WHERE scope=?').all(s.key);
-      return {stream:h.stream,sequence:h.position,rows};
+      return {channel:s.channel,stream:h.stream,sequence:h.position,
+        rows:rows.map(row => ({...row,object:s.channel+'.'+row.object}))};
     },'BEGIN');
-    const receipt = journal[applySnapshot](binding,snapshot);
-    return confirm(binding,receipt,true);
+  }
+  const confirmSnapshot = (binding,receipt) => confirm(binding,receipt,true);
+  function sync(binding,journal) {
+    return confirmSnapshot(binding,journal.apply(binding,snapshot(binding)));
   }
   function flush(binding,journal) {
     const state = status(binding);
@@ -366,5 +415,6 @@ export function createOutbox(db,{limit=4096,now=Date.now}={}) {
     const rows = pending(binding);
     return rows.length ? ack(binding,journal.accept(binding,rows)) : state;
   }
-  return Object.freeze({commit,status,pending,ack,flush,sync,rotate,clean:a.clean,issues:a.issues});
+  return Object.freeze({commit,status,pending,ack,flush,sync,rotate,snapshot,confirmSnapshot,
+    clean:a.clean,issues:a.issues});
 }

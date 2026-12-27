@@ -238,8 +238,13 @@ async function run(ctx,fixture){
         jumped.resolve();
       }catch(error){jumped.reject(error);await route.abort().catch(()=>{});}
     },{times:1});
-    await Promise.all([page.locator(list+' button').first().click(),
+    // route.fulfill completes before the browser commits the replacement
+    // document. Wait for the navigation and the marker, not a fixed delay.
+    await Promise.all([
+      page.waitForURL(u=>u.origin===portal.origin && /^\/go\/[A-Za-z0-9_-]{43}$/.test(u.pathname),{waitUntil:'load'}),
+      page.locator(list+' button').first().click(),
       Promise.race([jumped.promise,delay(18000,null,{ref:false}).then(()=>{throw Error('jump');})])]);
+    await page.getByText('verified',{exact:true}).waitFor({state:'visible'});
     stage='logout';
     await page.goto(portal.origin+'/');
     await count(page,22);

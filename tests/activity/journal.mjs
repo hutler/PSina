@@ -91,6 +91,32 @@ try {
   assert.equal(samePosition.conflict,true);
   source.sync(binding,journal);
 
+  // The network path reconstructs a complete snapshot before a single apply.
+  const cut = JSON.parse(JSON.stringify(source.snapshot(binding)));
+  const foreign = source.snapshot(other);
+  const row = cut.rows[0];
+  const body = JSON.parse(row.value);
+  const adjust = fields => ({...row,value:JSON.stringify({...body,...fields})});
+  for (const invalid of [
+    foreign, {...cut,extra:'forbidden'}, {...cut,sequence:-1}, {...cut,sequence:0},
+    {...cut,stream:'x'}, {...cut,rows:[]}, {...cut,rows:[row,row]},
+    {...cut,rows:foreign.rows}, {...cut,rows:[{...foreign.rows[0],value:null}]},
+    ...[{...row,version:0},{...row,version:2},{...row,gone:1},{...row,gone:true},
+      {...row,extra:1},{...row,value:'x'.repeat(8193)},adjust({project_id:'north'}),
+      adjust({installation_id:'files-b'}),adjust({object_id:'another'}),adjust({sequence:2})]
+      .map(changed => ({...cut,rows:[changed]}))
+  ]) {
+    assert.throws(() => journal.apply(binding,invalid));
+    assert.deepEqual(ids(journal),['first']);
+  }
+  const changedCut = {...cut,rows:[adjust({kind:'share.updated'})]};
+  assert.equal(journal.apply(binding,changedCut).conflict,true);
+  assert.deepEqual(ids(journal),[]);
+  const confirmation = journal.apply(binding,cut);
+  assert.throws(() => source.confirmSnapshot(other,confirmation),/receipt/);
+  assert.equal(source.confirmSnapshot(binding,confirmation).reconcile,false);
+  assert.deepEqual(ids(journal),['first']);
+
   // The removal arrives first. Merely replaying the missing row cannot lift
   // the fence. The source must confirm the complete cut, including tombstones.
   const second = event(2,'withdrawn'), deleted = event(3,'withdrawn',2,'deleted');
@@ -103,6 +129,10 @@ try {
   source.ack(binding,gap);
   assert.equal(source.status(binding).reconcile,true);
   assert.equal(source.flush(binding,journal).reconcile,false);
+  assert.throws(() => journal.apply(binding,cut),/stale_snapshot/);
+  const truncated = source.snapshot(binding);
+  truncated.rows.pop();
+  assert.throws(() => journal.apply(binding,truncated),/stale_snapshot/);
   assert.deepEqual(ids(journal),['first']);
   journal.accept(binding,[second]);
   source.commit(binding,[event(4,'withdrawn',1),event(5,'withdrawn',2,'updated')]);
@@ -170,6 +200,7 @@ const out = join(process.env.RUNNER_TEMP,'a20');
 mkdirSync(out,{recursive:true});
 const result = {commit:process.env.GITHUB_SHA,os:process.platform,node:process.version,
   atomic:true,exitBeforeAck:true,duplicates:0,conflict:true,gapRecovered:true,
-  wrongChannelRejected:true,generationFence:true,installationLimit:2,expiryDays:30,resurrections:0};
+  wrongChannelRejected:true,snapshotBoundaries:true,generationFence:true,installationLimit:2,
+  expiryDays:30,resurrections:0};
 writeFileSync(join(out,'journal.json'),JSON.stringify(result));
 console.log(JSON.stringify(result));
