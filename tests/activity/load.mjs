@@ -15,6 +15,7 @@ import {createPortal} from '../../activity/portal.mjs';
 const pilot = process.argv[2]==='--a22' && typeof process.send==='function';
 const quick = process.env.ACTIVITY_QUICK === '1';
 const durations = pilot && process.argv[3]==='duration' ? {warm:300,online:1800,offline:2} :
+  pilot && process.argv[3]==='wal' ? {warm:300,online:330,offline:2} :
   pilot ? {warm:5,online:20,offline:2} :
   quick ? {warm:2,online:10,offline:2} : {warm:120,online:600,offline:120};
 const rate = 10, interval = 1000/rate, seeded = 10000;

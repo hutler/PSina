@@ -1,0 +1,102 @@
+name: PSina T227 WAL and checkpoints
+on:
+  push:
+    branches: ['m22/**']
+    paths: ['.github/workflows/m22-wal.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the telemetry on a separate empty cluster
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          node --input-type=module -e "import {withPostgres} from './scripts/lab-pg.mjs';import {selfTest} from './tests/sdk/load/wal.mjs';await withPostgres(selfTest)"
+      - run: rustc -V > compiler.txt
+        shell: bash
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Freeze one issuer per OS before generating any fixtures
+        shell: bash
+        run: |
+          cargo build --locked --bin psina --example lab-cert
+          ext=''
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          sha256sum "target/debug/psina$ext" "target/debug/examples/lab-cert$ext" > binaries.sha256
+          cat binaries.sha256
+          tar -cf fixture.tar binaries.sha256 "target/debug/psina$ext" "target/debug/examples/lab-cert$ext"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: T227-wal-bin-${{ matrix.os }}
+          path: fixture.tar
+          retention-days: 1
+          if-no-files-found: error
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, series: core, control: natural, repeat: 1}
+          - {os: windows-2022, series: core, control: natural, repeat: 2}
+          - {os: windows-2022, series: core, control: forced, repeat: 1}
+          - {os: windows-2022, series: combined, control: natural, repeat: 1}
+          - {os: ubuntu-24.04, series: core, control: natural, repeat: 1}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: T227-wal-bin-${{ matrix.os }}
+      - name: Check both binaries and install locked dependencies
+        run: |
+          tar -xf fixture.tar
+          sha256sum --check binaries.sha256
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+      - name: Observe 300 s warmup and 330 s online with unchanged durability
+        env:
+          PSINA_WAL: ${{ matrix.control }}
+          PSINA_SERIES: ${{ matrix.series }}
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node tests/sdk/load/run.mjs --wal
+      - name: Verify the original binaries even after a threshold violation
+        if: always() && !cancelled()
+        run: sha256sum --check binaries.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: T227-wal-${{ matrix.series }}-${{ matrix.control }}-${{ matrix.repeat }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/a22-load/
+          if-no-files-found: error

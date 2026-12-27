@@ -56,9 +56,9 @@ export async function withPostgres(fn) {
   const migratorPassword = randomBytes(32).toString('hex');
   const clients = new Set();
 
-  async function connect(user, password) {
+  async function connect(user, password, queryTimeout=10000) {
     const client = new Client({host:'127.0.0.1', port, user, password, database:'postgres',
-      ssl:false, connectionTimeoutMillis:10000, query_timeout:10000});
+      ssl:false, connectionTimeoutMillis:10000, query_timeout:queryTimeout});
     clients.add(client);
     client.once('end', () => clients.delete(client));
     await client.connect();
@@ -87,6 +87,7 @@ export async function withPostgres(fn) {
   async function open(admin) {
     return { admin, app:await connect('psina_app', appPassword),
       migrator:await connect('psina_migrator', migratorPassword),
+      connectAdmin:(timeout=10000)=>connect('psina_lab',secret,timeout),
       port, root, appPassword, migratorPassword, connect, stop, restart };
   }
   try {

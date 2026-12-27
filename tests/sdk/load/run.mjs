@@ -9,16 +9,18 @@ import {withAccounts} from '../../../scripts/account-lab.mjs';
 import {Refusal} from '../../../scripts/operations/operator.mjs';
 import {check,Failure,read,save,sha,profiles} from '../../../scripts/load/common.mjs';
 import {seed,census} from '../../../scripts/load/fixture.mjs';
-import {generate,diagnostic} from '../../../scripts/load/generate.mjs';
+import {generate,diagnostic,walProfile} from '../../../scripts/load/generate.mjs';
 import {withFiles} from '../../files/lab.mjs';
 import {prepareTransfers} from './files.mjs';
 
 const durationRun=process.argv[2]==='--duration';
-const series=durationRun?process.env.PSINA_SERIES:undefined;
-if(durationRun)check(['core','combined'].includes(series),'unknown_series');
-const profile=durationRun?profiles.hosted:diagnostic;
+const walRun=process.argv[2]==='--wal';
+const single=durationRun || walRun;
+const series=single?process.env.PSINA_SERIES:undefined;
+if(single)check(['core','combined'].includes(series),'unknown_series');
+const profile=walRun?walProfile:durationRun?profiles.hosted:diagnostic;
 const seconds=profile.duration+profile.warmup;
-const planner=durationRun?'default':process.argv[2]??'default';
+const planner=single?'default':process.argv[2]??'default';
 check(process.argv.length<=3 && ['default','join4','check1'].includes(planner),'unknown_planner');
 async function beforeMigration(db){
   // Only the disposable issuer's runtime role. No changes to the migrator,
@@ -37,7 +39,7 @@ const report={acceptance:false,diagnostic:true,thresholdsMet:false,planner,serie
   node:process.version,cpu:cpus().length,memoryBytes:totalmem(),separateGenerator:false,profile};
 
 async function prepareActivity(){
-  const child=fork(new URL('../../activity/load.mjs',import.meta.url),durationRun?['--a22','duration']:['--a22'],{
+  const child=fork(new URL('../../activity/load.mjs',import.meta.url),single?['--a22',walRun?'wal':'duration']:['--a22'],{
     silent:true,windowsHide:true,execArgv:[]});
   child.stdout.resume();
   child.stderr.resume();
@@ -141,6 +143,9 @@ async function contention(db){
     count(*) FILTER(WHERE rpc='adapter' AND wait_event_type='LWLock')::int AS lightweight,
     count(*) FILTER(WHERE rpc='adapter' AND locked)::int AS waitingadapter,
     count(*) FILTER(WHERE wait_event LIKE 'WAL%')::int AS walwait,
+    count(*) FILTER(WHERE wait_event_type='IO' AND wait_event='WALWrite')::int AS walwriteio,
+    count(*) FILTER(WHERE wait_event_type='IO' AND wait_event='WALSync')::int AS walsyncio,
+    count(*) FILTER(WHERE wait_event_type='LWLock' AND wait_event LIKE 'WAL%')::int AS wallock,
     count(*) FILTER(WHERE wait_event='transactionid')::int AS xidwait,
     count(*) FILTER(WHERE wait_event='tuple')::int AS tuplewait,
     count(*) FILTER(WHERE wait_event='advisory')::int AS advisorywait,
@@ -205,6 +210,13 @@ async function measure(name,lab,files){
   const out=join(root,name);
   mkdirSync(out);
   const {db}=lab;
+  const probe=walRun && await (await import('./wal.mjs')).startProbe(db,out,process.env.PSINA_WAL);
+  if(probe)report.wal=process.env.PSINA_WAL;
+  try{return await exercise(name,lab,files,out,probe);}
+  finally{if(probe)await probe.stop();}
+}
+async function exercise(name,lab,files,out,probe){
+  const {db}=lab;
   const combined=!!files;
   const pem=key=>join(db.root,'tls','b-'+key+'.pem');
   const clientCert=pem('cert'),clientKey=pem('key');
@@ -234,7 +246,8 @@ async function measure(name,lab,files){
     telemetry=telemetry.then(async()=>queues.push(await observe(db))).catch(()=>{telemetryError=true;});
   },2000);
   try{
-    await generate({out,mode:'a22',durationRun,ticket,ca:lab.caFile,clientCert,clientKey},({clock})=>{
+    await generate({out,mode:'a22',durationRun,walRun,ticket,ca:lab.caFile,clientCert,clientKey},({clock,start})=>{
+      if(probe)probe.begin(start);
       started=true;
       if(combined){
         activity.start();
@@ -291,7 +304,7 @@ async function measure(name,lab,files){
 }
 
 mkdirSync(root,{recursive:true});
-for(const name of durationRun?[series]:['core','combined']){
+for(const name of single?[series]:['core','combined']){
   try{
     if(name==='core')await withAccounts(lab=>measure(name,lab),{oidc:true,adapters:true,stablePorts:true,beforeMigration});
     else await withFiles(ctx=>measure(name,ctx.lab,ctx),{beforeMigration});
@@ -303,7 +316,7 @@ for(const name of durationRun?[series]:['core','combined']){
       frames:[...String(error.stack).matchAll(/([a-z-]+\.mjs):(\d+):/g)].slice(0,8).map(m=>m[1]+':'+m[2])};
   }
 }
-if(durationRun){
+if(single){
   report.thresholdsMet=!report.failures && report[series].thresholdsMet &&
     (series==='core' || report.activityTimely);
   if(!report.thresholdsMet)process.exitCode=1;
