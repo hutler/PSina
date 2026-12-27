@@ -589,6 +589,96 @@
       ],
       "replay": "receipt",
       "version_field": "expected_version"
+    },
+    {
+      "path": "extensions/types",
+      "method": "post",
+      "fields": {
+        "digest": "hash",
+        "idempotency_key": "uuid"
+      },
+      "permission": "extension.types",
+      "effect": "write",
+      "step_up": true,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt"
+    },
+    {
+      "path": "extensions/installations",
+      "method": "post",
+      "fields": {
+        "installation": "id",
+        "project": "id",
+        "owner": "id",
+        "local_project": "text",
+        "targets": "targets",
+        "audience": "audience",
+        "idempotency_key": "uuid"
+      },
+      "permission": "extension.installations",
+      "effect": "write",
+      "step_up": true,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt"
+    },
+    {
+      "path": "extensions/installations/{id}/plan",
+      "method": "post",
+      "fields": {
+        "expected_version": "version",
+        "state": "extension_state",
+        "audience": "audience",
+        "permissions": "permissions"
+      },
+      "permission": "extension.plan",
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "safe",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "extensions/installations/{id}/apply",
+      "method": "post",
+      "fields": {
+        "expected_version": "version",
+        "state": "extension_state",
+        "audience": "audience",
+        "permissions": "permissions",
+        "plan_digest": "hash",
+        "idempotency_key": "uuid"
+      },
+      "permission": "extension.apply",
+      "effect": "write",
+      "step_up": true,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "receipt",
+      "version_field": "expected_version"
+    },
+    {
+      "path": "extensions/installations/{id}/status",
+      "method": "post",
+      "fields": {},
+      "permission": "extension.status",
+      "effect": "read",
+      "step_up": false,
+      "channels": [
+        "rest",
+        "cli"
+      ],
+      "replay": "safe"
     }
   ],
   "mcp": [

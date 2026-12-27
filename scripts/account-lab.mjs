@@ -62,7 +62,7 @@ export function exchange(url, ca, method, headers = {}, body) {
   });
 }
 
-export async function withAccounts(test, {oidc=false,external=false,adapters=false,stablePorts=false}={}) {
+export async function withAccounts(test, {oidc=false,external=false,adapters=false,stablePorts=false,beforeMigration}={}) {
   return withPostgres(async db => {
     const save = (name, data) => {
       const file = join(db.root, name);
@@ -88,6 +88,7 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
     };
     const config = save('server.json', JSON.stringify(settings));
+    if (beforeMigration) await beforeMigration(db);
     run(service, ['migrate', migration]);
     const command=(name,...args)=>parse(run(service,[name,migration,...args]));
     const key=(action,...args)=>command('oidc-key',keyDir,action,...args);

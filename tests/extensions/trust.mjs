@@ -143,15 +143,33 @@ async function registerTypes(lab){
 async function logout(lab,owner,fixture,pair){
   const {state,config,certificate}=fixture;
   const {migrator}=lab.db;
-  const rp=await createClient({issuer:lab.base,clientId:pair.client_id,
-    clientSecret:pair.client_secret,ca:lab.ca,redirectUri:config.redirect_uri});
-  // Only the disposable lab issues this grant directly. Exercise the real
-  // queue and signer without relying on the T175 activation workflow.
-  await migrator.query('UPDATE psina.oidc_clients SET enabled=true WHERE client_id=$1',[pair.client_id]);
-  const {rows:[{sid}]}=await migrator.query(`INSERT INTO psina.oidc_grants
+  const issue=id=>migrator.query(`INSERT INTO psina.oidc_grants
     (client_id,session_id,principal_id,kid,access_hash)
     SELECT $1,id,principal_id,'trust-test',$2 FROM psina.sessions WHERE principal_id=$3 LIMIT 1
-    RETURNING sid`,[pair.client_id,randomBytes(32),owner.id]);
+    RETURNING sid`,[id,randomBytes(32),owner.id]);
+  // The staged registration cannot issue grants. Since migration 040 the
+  // database also rejects issuance if a client is enabled out of band.
+  const {rows:[{version}]}=await migrator.query('SELECT max(version) AS version FROM psina.schema_migrations');
+  await assert.rejects(issue(pair.client_id),{code:version>=40?'42501':'23514'});
+  if(version>=40){
+    await migrator.query('BEGIN');
+    try {
+      await migrator.query('UPDATE psina.oidc_clients SET enabled=true WHERE client_id=$1',[pair.client_id]);
+      await assert.rejects(issue(pair.client_id),{code:'42501',message:'extension login denied'});
+    } finally {await migrator.query('ROLLBACK');}
+  }
+  // Model an existing RP with an outstanding session at cutover. Bind it
+  // to the verified endpoint before revocation. No trigger is bypassed.
+  const clientId=randomBytes(32).toString('base64url'),clientSecret=randomBytes(32).toString('base64url');
+  const rp=await createClient({issuer:lab.base,clientId,clientSecret,ca:lab.ca,redirectUri:config.redirect_uri});
+  await migrator.query(`INSERT INTO psina.oidc_clients(client_id,kind,redirect_uri,secret_hash,logout_uri)
+    VALUES ($1,'web',$2,$3,$4)`,[clientId,config.redirect_uri,Buffer.from(digest(clientSecret),'hex'),config.logout_uri]);
+  const {rows:[{sid}]}=await issue(clientId);
+  const cutover=await migrator.query(`INSERT INTO psina.extension_trust
+    (installation_id,studio_id,product,revision,origin,client_id,fingerprint,evidence,ip,tls_fingerprint,ca_pem)
+    SELECT 'wiki-cutover',studio_id,product,revision,origin,$1,$2,evidence,ip,tls_fingerprint,ca_pem
+    FROM psina.extension_trust WHERE client_id=$3`,[clientId,peer(lab,'c').fingerprint,pair.client_id]);
+  assert.equal(cutover.rowCount,1);
   const poll=async condition=>{
     for(let i=0;i<120;i++){
       const {rows:[record]}=await migrator.query(
@@ -163,7 +181,7 @@ async function logout(lab,owner,fixture,pair){
   };
   // A second certificate for the exact same host and CA must see no HTTP.
   certificate(true);
-  await migrator.query('UPDATE psina.oidc_clients SET enabled=false WHERE client_id=$1',[pair.client_id]);
+  await migrator.query('UPDATE psina.oidc_clients SET enabled=false WHERE client_id=$1',[clientId]);
   const first=await poll(r=>r.attempts>=1);
   // The attempt is leased before TLS starts. Wait until a second lease to
   // prove the first attempt returned without delivering the JWT.
@@ -203,6 +221,8 @@ export async function testTrust(){
       const changed=target=>({origin:target,redirect_uri:target+'/callback',logout_uri:target+'/backchannel'});
       const before=await count();
       for(const change of [{product:'studio.unknown'},{studio:'north'},{revision:2},{extra:true},
+        {ca_file:save(lab,Buffer.concat([lab.ca,Buffer.from('\nextradata\n')]))},
+        {ca_file:join(lab.db.root,'tls','key.pem')},{probe_secret_file:save(lab,randomBytes(31))},
         {adapter_fingerprint:null},{adapter_fingerprint:config.tls_fingerprint},
         {ip:'169.254.169.254'},{ip:'0.0.0.0'},{ip:'100.100.100.200'},{ip:'::1'},
         changed('https://127.0.0.1:1'),changed('http://localhost'),changed('https://*.test'),
@@ -211,6 +231,7 @@ export async function testTrust(){
         await assert.rejects(prepare(change),bad);
       }
       assert.equal(state.probes.length,0);
+      await assert.rejects(prepare(changed('https://wiki.example.test:'+new URL(origin).port)),failed);
       await assert.rejects(prepare({ca_file:join(lab.db.root,'tls','adapter-ca.pem')}),failed);
       await assert.rejects(prepare({tls_fingerprint:'0'.repeat(64)}),failed);
       certificate(true);
@@ -247,9 +268,11 @@ export async function testTrust(){
         saved.peer_proven===null && saved.ip===site.ip && saved.tls_fingerprint===config.tls_fingerprint &&
         saved.origin===origin && saved.ca_pem.equals(lab.ca) && hex(saved.evidence) &&
         saved.secret_hash.toString('hex')===digest(pair.client_secret));
-      await withProbe(lab,{installation:'wiki-b',adapter_fingerprint},async other=>{
-        await assert.rejects(other.prepare(),bad);
+      await withProbe(lab,{installation:'wiki-b',adapter_fingerprint:peer(lab,'b').fingerprint},async other=>{
+        await assert.rejects(other.prepare({adapter_fingerprint}),bad);
         assert.equal(other.state.probes.length,0);
+        const second=await other.prepare();
+        assert.ok(second.client_id!==pair.client_id && second.client_secret!==pair.client_secret);
       });
       await withProbe(lab,{installation:'chat',product:'studio.chat'},async other=>{
         await assert.rejects(other.prepare({adapter_fingerprint:peer(lab,'b').fingerprint}),bad);
@@ -265,4 +288,4 @@ export async function testTrust(){
   },{oidc:true,adapters:true});
 }
 
-if(import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await testTrust();
+if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await testTrust();

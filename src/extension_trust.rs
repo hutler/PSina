@@ -339,25 +339,36 @@ const CHECK: &str = "SELECT r.digest,p.public_key FROM psina.service_revisions r
       AND NOT EXISTS (SELECT FROM psina.extension_trust WHERE fingerprint=$6)
     FOR SHARE OF r,p,s";
 
+// Do not persist unrelated material (especially private keys) alongside the
+// public CA. The certificate parser below also checks the decoded objects.
+fn public_pem(pem: &[u8]) -> Result<()> {
+    let mut inside = false;
+    for line in std::str::from_utf8(pem).map_err(|_| BAD)?.lines() {
+        match line {
+            "-----BEGIN CERTIFICATE-----" if !inside => inside = true,
+            "-----END CERTIFICATE-----" if inside => inside = false,
+            "" => continue,
+            _ if inside
+                && line
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) =>
+            {
+                continue;
+            }
+            _ => return Err(BAD),
+        }
+    }
+    if inside {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
 pub async fn prepare(db: Config, path: &Path) -> Result<Value> {
     let c: Target = serde_json::from_slice(&local_file(path, false)?).map_err(|_| BAD)?;
     c.validate()?;
     let pem = local_file(&c.ca_file, false)?;
-    // Only public certificates may be persisted or read by the application.
-    if !std::str::from_utf8(&pem)
-        .map_err(|_| BAD)?
-        .lines()
-        .all(|s| {
-            matches!(
-                s,
-                "-----BEGIN CERTIFICATE-----" | "-----END CERTIFICATE-----"
-            ) || s
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-        })
-    {
-        return Err(BAD);
-    }
+    public_pem(&pem)?;
     let http = pinned_client(&c.origin, &c.logout_uri, &c.ip, &c.tls_fingerprint, &pem)?;
     let secret = Zeroizing::new(local_file(&c.probe_secret_file, true)?);
     if secret.len() != 32 {

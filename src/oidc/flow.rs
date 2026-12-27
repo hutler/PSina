@@ -164,7 +164,10 @@ async fn begin(
         )
         .await?;
         tx.execute("INSERT INTO psina.oidc_codes(verifier,client_id,session_id,redirect_uri,nonce,challenge)
-          VALUES ($1,$2,$3::text::uuid,$4,$5,$6)",&[&hash(&code),&id,&sid,&uri,&nonce,&challenge]).await?;
+          VALUES ($1,$2,$3::text::uuid,$4,$5,$6)",&[&hash(&code),&id,&sid,&uri,&nonce,&challenge]).await
+            .map_err(|err| if err.code().is_some_and(|s|s.code()=="42501") {
+                Error("access_denied")
+            } else { Error::from(err) })?;
         tx.commit().await?;
         redirect.query_pairs_mut().append_pair("code", &code);
     } else if prompt == "none" {

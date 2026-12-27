@@ -81,6 +81,22 @@ fn valid(t: &str, v: &Value) -> bool {
         }
         "yes" => v == true,
         "stage" => matches!(s, "lead" | "owner"),
+        "audience" => matches!(s, "team" | "leads"),
+        "extension_state" => matches!(s, "verified" | "active" | "paused" | "disabled"),
+        "permissions" => v
+            .as_array()
+            .is_some_and(|a| a.len() <= 64 && a.iter().all(|op| valid("text", op))),
+        "targets" => v.as_array().is_some_and(|a| {
+            a.len() <= 64
+                && a.iter().all(|item| {
+                    item.as_object()
+                        .is_some_and(|m| m.len() == 4 && m.contains_key("local_role"))
+                        && ["object_type", "operation", "object_id"]
+                            .iter()
+                            .all(|k| valid("text", &item[*k]))
+                        && (item["local_role"].is_null() || valid("text", &item["local_role"]))
+                })
+        }),
         "array" => v
             .as_array()
             .is_some_and(|a| !a.is_empty() && a.len() <= 64 && a.iter().all(Value::is_object)),
@@ -102,6 +118,16 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
         .strip_prefix("/api/v1/")
         .ok_or("version_unsupported")?;
     let (path, id) = match path.split_once('/') {
+        Some(("extensions", rest)) if rest.starts_with("installations/") => {
+            let (id, action) = rest["installations/".len()..].split_once('/').ok_or(bad)?;
+            if !valid_id(id) || *method != Method::POST {
+                return Err(bad);
+            }
+            (
+                format!("extensions/installations/{{id}}/{action}"),
+                Some(id),
+            )
+        }
         Some((resource, id))
             if matches!(resource, "grants" | "requests" | "status")
                 && *method == Method::GET
@@ -177,6 +203,9 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
             || !route.fields.iter().all(|(k, t)| valid(t, &body[k]))
         {
             return Err(bad);
+        }
+        if let Some(id) = id {
+            body["installation"] = json!(id);
         }
     }
     Ok(Call { op, body, page })
@@ -260,7 +289,11 @@ async fn run(
         .map_err(|_| "unavailable")?;
     let row = db
         .query_one(
-            "SELECT psina.api_call($1,$2,$3,$4::text::jsonb,$5)::text",
+            if call.op.starts_with("extensions/") {
+                "SELECT psina.extension_call($1,$2,$3,$4::text::jsonb,$5)::text"
+            } else {
+                "SELECT psina.api_call($1,$2,$3,$4::text::jsonb,$5)::text"
+            },
             &[&credential, &csrf, &call.op, &call.body.to_string(), &id],
         )
         .await
@@ -283,12 +316,13 @@ async fn run(
             Some("draft" | "review" | "applying" | "revoking" | "unknown")
         )
     };
-    let waiting = op.starts_with("requests/")
-        && op != "requests/preview"
-        && (pending(&data)
-            || data["requests"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(pending)));
+    let waiting = data["pending"] == true
+        || op.starts_with("requests/")
+            && op != "requests/preview"
+            && (pending(&data)
+                || data["requests"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(pending)));
     let (state, status) = if waiting {
         ("pending", StatusCode::ACCEPTED)
     } else {

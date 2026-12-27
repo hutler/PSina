@@ -90,6 +90,7 @@ pub async fn run(args: &[OsString]) -> Option<ExitCode> {
         "login"
             | "whoami"
             | "doctor"
+            | "extension"
             | "plan"
             | "apply"
             | "approve"
@@ -141,6 +142,10 @@ async fn execute(command: &str, args: &[OsString]) -> Result<Value> {
             return login::start(&profile, browser, fresh).await;
         }
         ("whoami", []) => "whoami".to_owned(),
+        ("extension", [resource @ ("types" | "installations")]) => format!("extensions/{resource}"),
+        ("extension", [action @ ("plan" | "apply" | "status"), inst]) if identifier(inst) => {
+            format!("extensions/installations/{inst}/{action}")
+        }
         ("list", [resource, paging @ ..])
             if matches!(
                 *resource,
@@ -192,6 +197,10 @@ async fn execute(command: &str, args: &[OsString]) -> Result<Value> {
     let route = format!("/api/v1/{path}");
     let request = match command {
         "whoami" | "status" | "list" => profile.get(&route),
+        "extension" if path.ends_with("/status") => profile
+            .post(&route)
+            .header(CONTENT_TYPE, "application/json")
+            .body("{}"),
         _ => profile
             .post(&route)
             .header(CONTENT_TYPE, "application/json")

@@ -49,6 +49,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self.0 {
             "server_error" => StatusCode::SERVICE_UNAVAILABLE,
+            "access_denied" => StatusCode::FORBIDDEN,
             "invalid_client" | "invalid_token" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::BAD_REQUEST,
         };

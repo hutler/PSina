@@ -9,6 +9,13 @@ const revision = {type:'integer',minimum:0,maximum:9007199254740991};
 const fields = {id,uuid,revision,version:{...revision,minimum:1},text:{type:'string',minLength:1,maxLength:512},
   time:{type:'string',format:'date-time',pattern:'Z$'},hash:{type:'string',pattern:'^[0-9a-f]{64}$'},
   stage:{type:'string',enum:['lead','owner']},yes:{type:'boolean',const:true},
+  audience:{type:'string',enum:['team','leads']},
+  extension_state:{type:'string',enum:['verified','active','paused','disabled']},
+  permissions:{type:'array',items:{type:'string'},maxItems:64,uniqueItems:true},
+  targets:{type:'array',maxItems:64,items:{type:'object',additionalProperties:false,
+    required:['object_type','object_id','operation','local_role'],properties:{
+      object_type:{type:'string'},object_id:{type:'string'},operation:{type:'string'},
+      local_role:{type:['string','null'],maxLength:256}}}},
   array:{type:'array',items:{type:'object'},minItems:1,maxItems:64},
   ids:{type:'array',items:id,maxItems:32}};
 const envelope = {type:'object',additionalProperties:false,required:['schema_version','request_id','state','reason','data'],
@@ -22,7 +29,7 @@ for (const r of routes) {
   assert.equal(r.step_up,Boolean(r.fields?.idempotency_key));
   assert.equal(r.replay,r.step_up?'receipt':'safe');
   if(r.version_field)assert.ok(r.fields[r.version_field]);
-  const operationId = r.path.replace('/{id}','/get').replace('/','_');
+  const operationId = r.path.replace('/{id}','/get').replaceAll('/','_');
   const op = {operationId,summary:r.permission,'x-policy':{permission:r.permission,effect:r.effect,
     step_up:r.step_up,replay:r.replay,channels:r.channels,version_field:r.version_field},
     responses:Object.fromEntries(Object.entries({200:'OK',202:'Pending',400:'Invalid request',401:'Login required',
@@ -31,7 +38,7 @@ for (const r of routes) {
   if (r.list) op.parameters=Object.entries({limit:{type:'integer',default:50,minimum:1,maximum:100},
     offset:{type:'integer',default:0,minimum:0,maximum:2147483647},project:id,subject:id,search:{type:'string',maxLength:128}})
     .map(([name,schema])=>({name,in:'query',schema}));
-  if (r.path.endsWith('/{id}')) op.parameters=[{name:'id',in:'path',required:true,schema:uuid}];
+  if (r.path.includes('/{id}')) op.parameters=[{name:'id',in:'path',required:true,schema:r.path.startsWith('extensions/')?id:uuid}];
   if (r.fields) {
     const properties = Object.fromEntries(Object.entries(r.fields).map(([k,t])=>{
       assert.ok(fields[t]); return [k,fields[t]];
