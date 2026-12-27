@@ -105,6 +105,6 @@ try { await main(); }
 catch (err) {
   const reason=err instanceof Refusal && ['unsafe_acl','unsafe_path','unsafe_file'].includes(err.message)
     ? err.message : err.message==='invalid_config' ? 'invalid_config' : 'files_start_failed';
-  console.error(JSON.stringify({error:reason}));
+  console.error(JSON.stringify({error:'files_start_failed',reason}));
   process.exitCode=1;
 }

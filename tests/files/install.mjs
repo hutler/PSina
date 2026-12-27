@@ -1,14 +1,14 @@
 // T197. The child sees only this delivery tree, an isolated profile and
 // two real localhost services. No NODE_PATH, npm or source checkout at run time.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn,spawnSync } from 'node:child_process';
 import { createHash,randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { exchange } from '../../scripts/account-lab.mjs';
-import { save } from '../../scripts/operations/operator.mjs';
+import { privatePath,save } from '../../scripts/operations/operator.mjs';
 import { packageFiles } from '../../scripts/package-files.mjs';
 import { withFiles as withStorage } from './database.mjs';
 import { png } from './fixtures.mjs';
@@ -58,9 +58,33 @@ async function run(profile,task){
     const shell=join(system,'WindowsPowerShell','v1.0');
     env.PATH=[system,process.env.SystemRoot,shell].join(';');
     env.PSModulePath=join(shell,'Modules');
-    for(const name of ['ProgramFiles','ProgramData','APPDATA','LOCALAPPDATA','PATHEXT','SystemDrive']){
+    // Keep OS, processor and logon variables for Windows PowerShell and .NET.
+    // Never inherit CI credentials, NODE_PATH or package settings.
+    for(const name of ['ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData',
+      'CommonProgramFiles','CommonProgramFiles(x86)','CommonProgramW6432','ALLUSERSPROFILE',
+      'APPDATA','LOCALAPPDATA','PATHEXT','SystemDrive','OS','USERNAME','USERDOMAIN',
+      'USERDOMAIN_ROAMINGPROFILE','COMPUTERNAME','HOMEDRIVE','HOMEPATH','LOGONSERVER',
+      'PUBLIC','SESSIONNAME','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER',
+      'PROCESSOR_LEVEL','PROCESSOR_REVISION']){
       if(process.env[name])env[name]=process.env[name];
     }
+    privatePath(profile);
+    const probe=spawnSync(process.execPath,['--no-global-search-paths','--input-type=module','-e',
+      "import {privatePath} from './scripts/operations/operator.mjs';privatePath(process.argv[1])",profile],
+      {cwd:root,env,windowsHide:true,stdio:'ignore',timeout:30000});
+    if(probe.status!==0){
+      const acl=spawnSync(join(shell,'powershell.exe'),['-NoProfile','-NonInteractive','-Command',`
+        $ErrorActionPreference='Stop'
+        try {
+          $null=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $null=Get-Acl -LiteralPath $env:PSINA_ACL_OBJECT
+        } catch {exit 42}`],
+        {cwd:root,env:{...env,PSINA_ACL_OBJECT:profile},windowsHide:true,encoding:'utf8',timeout:15000});
+      const codes=['Get-Acl','Module','CLR','registry','denied','initializ','environment','System.'];
+      console.error(JSON.stringify({profile:true,probe:probe.status,acl:acl.status,
+        categories:codes.filter(k=>acl.stderr?.includes(k))}));
+    }
+    assert.equal(probe.status,0);
   }
   const child=spawn(process.execPath,['--no-global-search-paths','files/start.mjs',profile,'--supervised'],
     {cwd:root,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
@@ -90,7 +114,7 @@ async function run(profile,task){
     const [code]=await close;
     clearTimeout(kill);
     if(code!==0){
-      const reason=diagnostics.match(/"error":"(files_start_failed|unsafe_acl|unsafe_path|unsafe_file|invalid_config)"/);
+      const reason=diagnostics.match(/"reason":"(files_start_failed|unsafe_acl|unsafe_path|unsafe_file|invalid_config)"/);
       console.error(JSON.stringify({exit:code,reason:reason?.[1]??'child_failed'}));
     }
     assert.equal(code,0);
