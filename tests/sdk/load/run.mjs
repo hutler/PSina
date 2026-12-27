@@ -272,6 +272,12 @@ async function exercise(name,lab,files,out,probe){
   }
   if(combined)await probePlan(db,out);
   const stats=evaluate(out,runId,hash);
+  if(walRun && process.env.PSINA_PRESSURE==='1'){
+    const {correlate}=await import('./pressure.mjs');
+    const samples=readFileSync(join(out,'samples.ndjson'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    const evidence=correlate(lab.logs(),samples,stats.start);
+    save(join(out,'pressure.json'),evidence);
+  }
   const end=queues.at(-1),logins=end.logins-queues[0].logins;
   const logs=lab.logs()+(files?files.logs():'');
   const exposed=[fixture.password,fixture.clientSecret,db.appPassword,db.migratorPassword,...fixture.seeds,

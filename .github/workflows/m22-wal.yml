@@ -2,7 +2,7 @@ name: PSina T227 WAL and checkpoints
 on:
   push:
     branches: ['m22/**']
-    paths: ['.github/workflows/m22-wal.yml', 'tests/sdk/load/wal.mjs', 'tests/sdk/load/wal-pg.mjs', 'tests/sdk/load/wal-disk.ps1']
+    paths: ['.github/workflows/m22-wal.yml', 'tests/sdk/load/wal.mjs', 'tests/sdk/load/wal-pg.mjs', 'tests/sdk/load/wal-disk.ps1', 'tests/sdk/load/pressure*.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,7 +39,9 @@ jobs:
       - name: Freeze one issuer per OS before generating any fixtures
         shell: bash
         run: |
+          node tests/sdk/load/pressure-build.mjs
           cargo build --locked --bin psina --example lab-cert
+          node tests/sdk/load/pressure-control.mjs
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           sha256sum "target/debug/psina$ext" "target/debug/examples/lab-cert$ext" > binaries.sha256
@@ -87,6 +89,7 @@ jobs:
       - name: Observe 300 s warmup and 330 s online with unchanged durability
         env:
           PSINA_WAL: ${{ matrix.control }}
+          PSINA_PRESSURE: '1'
           PSINA_SERIES: ${{ matrix.series }}
         run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"

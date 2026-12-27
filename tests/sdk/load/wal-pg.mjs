@@ -29,6 +29,7 @@ const configuration=`SELECT current_setting('server_version_num')::int AS "serve
 // Aggregate across backend types, including client backends. Do not select
 // query text, database names, network addresses, PIDs or log contents.
 const counters=`SELECT ${monitoring} AS enabled,
+    d.deadlocks::float8 AS deadlocks, d.stats_reset::text AS "databaseReset",
     io.*, w.wal_records::float8 AS "walRecords", w.wal_bytes::float8 AS "walBytes",
     w.wal_fpi::float8 AS "walFullPageImages", w.wal_buffers_full::float8 AS "walBuffersFull",
     c.num_done::float8 AS checkpoints, c.num_timed::float8 AS "checkpointTimed",
@@ -41,7 +42,8 @@ const counters=`SELECT ${monitoring} AS enabled,
     FROM pg_stat_io WHERE object='wal') io
   CROSS JOIN pg_stat_wal w CROSS JOIN pg_stat_checkpointer c
   CROSS JOIN (SELECT wait_event_type,wait_event FROM pg_stat_activity
-    WHERE backend_type='checkpointer') p`;
+    WHERE backend_type='checkpointer') p
+  CROSS JOIN pg_stat_database d WHERE d.datname=current_database()`;
 
 async function one(client,sql){
   const {rows}=await client.query(sql);
@@ -94,8 +96,10 @@ async function configure(db,observer){
 }
 
 async function collect(observer){
-  const {enabled,...row}=await one(observer,counters);
+  const {enabled,databaseReset,...row}=await one(observer,counters);
   check(enabled,'wal_tracking_disabled');
+  check(databaseReset===null || typeof databaseReset==='string','wal_database_visibility');
+  check(Number.isSafeInteger(row.deadlocks) && row.deadlocks>=0,'wal_deadlocks');
   for(const [key,value] of Object.entries(row)){
     if(key==='checkpointerWaitType' || key==='checkpointerWait'){
       check(value===null || /^[A-Za-z][A-Za-z0-9_]{0,62}$/.test(value),'wal_wait');
@@ -104,7 +108,7 @@ async function collect(observer){
         (key.endsWith('Ms') || Number.isSafeInteger(value)),'wal_counter');
     }
   }
-  return {at:Date.now(),...row};
+  return {databaseReset,row:{at:Date.now(),...row}};
 }
 
 // Never pass server diagnostics (which can include paths) to the report.
@@ -113,14 +117,19 @@ const safe=error=>error instanceof Failure?error:new Failure('wal_observer');
 export async function startPg(db){
   const observer=await db.connectAdmin().catch(error=>{throw safe(error);});
   const rows=[];
-  let settings,timer,pending,failure,stopping;
+  let settings,timer,pending,failure,stopping,initialReset;
   function fail(error){
     failure??=safe(error);
     clearInterval(timer);
   }
   observer.on('error',fail);
   function read(){
-    return pending??=collect(observer).then(row=>{
+    return pending??=collect(observer).then(({databaseReset,row})=>{
+      // Check the database's reset marker too: a reset from zero to zero
+      // cannot be detected from the counter alone. Keep it out of the report.
+      if(!rows.length)initialReset=databaseReset;
+      check(databaseReset===initialReset && (!rows.length || row.deadlocks>=rows.at(-1).deadlocks),
+        'wal_database_reset');
       rows.push(row);
       return row;
     }).catch(error=>{
@@ -142,8 +151,15 @@ export async function startPg(db){
       await visible(db,observer);
       const current=await one(observer,configuration);
       check(Object.keys(current).every(k=>current[k]===settings[k]),'wal_settings_changed');
+      // The standalone self-test also reaches this check. Read the bigint
+      // independently, without creating a deadlock or resetting statistics.
+      const probe=await one(observer,`SELECT deadlocks::text AS value,stats_reset::text AS marker
+        FROM pg_stat_database WHERE datname=current_database()`);
+      const count=Number(probe.value);
+      check(probe.marker===initialReset && Number.isSafeInteger(count) &&
+        count>=rows.at(-1).deadlocks && String(count)===probe.value,'wal_deadlock_probe');
       if(failure)throw failure;
-      return {settings,rows};
+      return {settings:{...settings,deadlocksVerified:true},rows};
     }catch(error){throw safe(error);}
     finally{await observer.end().catch(error=>{throw safe(error);});}
   }
