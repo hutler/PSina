@@ -23,11 +23,11 @@ test "$(git -C psina rev-parse HEAD:examples/lab-cert.rs)" = "$(git -C psina rev
 echo "fixture $GITHUB_SHA" >>revisions.txt
 echo 'bb3dab1ba2c1d85d906680bab8ea53c1f757566d5e84dc0b150f8b0b451091ac  sharilla/sharilla' | sha256sum -c -
 cp psina/lan/{pilot.sh,README.ru.md,open.py,pilot.py} .
-chmod +x pilot.sh open.sh
-git -C psina status --porcelain --untracked-files=no | grep . && exit 1 || true
+chmod +x pilot.sh
+test -z "$(git -C psina status --porcelain --untracked-files=no)"
 # All tracked PSina objects are local. Never embed auth configuration in the delivery.
 test -z "$(git -C psina remote)"
-! git -C psina config --local --name-only --list | grep -Ei 'credential|url|extraheader'
+if git -C psina config --local --name-only --list | grep -Ei 'credential|url|extraheader'; then exit 1; fi
 find . -type f ! -path './psina/.git/*' ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum --quiet -c SHA256SUMS
 tar -czf "$RUNNER_TEMP/PSina-LAN-Ubuntu24-x64.tar.gz" -C "$RUNNER_TEMP" PSina-LAN
