@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PSina · Рабочий стол</title>
+  <link rel="stylesheet" href="/workspace.css">
+  <script defer src="/workspace.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+        <rect width="40" height="40" rx="13" fill="#9ef1d9"/>
+        <path fill="#102c34" d="M8 9l8 6h8l8-6-2 16-10 7-10-7z"/>
+        <path fill="#9ef1d9" d="M12 19h5v3h-5zm11 0h5v3h-5zm-6 6h6l-3 3z"/>
+      </svg>
+      PSina
+      <button id="menu-toggle" type="button" aria-expanded="false" aria-controls="account-links" hidden>Меню</button>
+    </div>
+    <nav id="nav" aria-label="Рабочее пространство" hidden>
+      <p class="eyebrow" id="studio"></p>
+      <div class="destinations">
+        <button id="overview" type="button" aria-current="page">Обзор</button>
+        <button id="services" type="button" hidden>Сервисы</button>
+      </div>
+      <div id="account-links">
+        <p class="eyebrow">Аккаунт PSina</p>
+        <a id="requests">Заявки</a>
+        <a id="profile">Профиль</a>
+        <a id="security">Безопасность</a>
+      </div>
+    </nav>
+    <svg class="coast" viewBox="0 0 260 230" aria-hidden="true" focusable="false">
+      <g fill="#dcfff3"><circle cx="185" cy="93" r="36"/><circle cx="227" cy="17" r="1.5"/><circle cx="44" cy="72" r="1.5"/><circle cx="113" cy="38" r="1"/><circle cx="91" cy="91" r="1"/></g>
+      <path d="M0 92l71 42 39-21 45 9 57-37 48 18v65H0z" fill="#427e79"/>
+      <path d="M0 115l74 30 54-18 44 14 66-25 22 17v44H0z" fill="#225259"/>
+      <path d="M0 151h260v79H0z" fill="#78afa0"/>
+      <path d="M115 154h103l-58 5 31 4-70 3 34-5z" fill="#e1fff6"/>
+      <path d="M0 134l65 9 61 34-70 9-56-2zm260 6-80 31 19 6-42 9 103 7z" fill="#163a40"/>
+      <path d="M0 188l62-3 64 18 42-9 92-8v44H0zM41 151l3-19 4-3 1-12 5 5 5-6 2 12 9 25h-9l-7-10-5 10zM43 149q-26-7-15-23-2 14 17 17z" fill="#102c34"/>
+    </svg>
+  </aside>
+  <div class="frame">
+    <header id="bar" hidden>
+      <label id="project-label"><span>Проект</span><select id="project"></select></label>
+      <div class="person">
+        <span id="avatar" aria-hidden="true"></span>
+        <div><strong id="identity"></strong><span id="role"></span></div>
+      </div>
+      <button id="logout" type="button">Выйти</button>
+    </header>
+    <main id="main" tabindex="-1">
+      <div id="notice" role="status" aria-live="polite"></div>
+      <div id="view">
+        <p>Открываем рабочее пространство…</p>
+        <noscript>Для работы портала включите JavaScript.</noscript>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button id="close" type="button" aria-label="Закрыть"></button>
+    </div>
+    <div id="dialog-body"></div>
+    <p id="dialog-notice" role="status" aria-live="polite"></p>
+  </dialog>
+</body>
+</html>

@@ -62,6 +62,9 @@ export async function withProbe(lab,params,fn){
       studio,product,revision,origin,redirect_uri,logout_uri,adapter_fingerprint,nonce])).digest('hex');
   }
   async function handle(req,res){
+    if(params.browser && req.method==='GET' && 'https://'+req.headers.host===config.origin){
+      return params.browser(req,res,config.origin);
+    }
     const finish=(status,value,location)=>res.writeHead(status,{
       'content-type':'application/json','cache-control':'no-store',
       ...(location?{location}:{})

@@ -56,6 +56,12 @@ jobs:
             target/debug/.fingerprint
       - name: Compare migration and clean install
         run: node tests/extensions/migrate.mjs
+      - name: T182 through T185 exercise session isolation, layouts and navigation
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/workspace/api.mjs
+      - name: T186 verify A18 in a real browser
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/workspace/browser.mjs
       - name: Regression of installation lifecycle
         if: always() && steps.build.outcome == 'success'
         run: node tests/extensions/lifecycle.mjs
@@ -65,3 +71,11 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked --bin psina -- -D warnings
           git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: A18-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/a18/*.json
+            ${{ runner.temp }}/a18/*.png
+          if-no-files-found: warn
