@@ -15,5 +15,5 @@ wheel=matrix_synapse-1.167.1-cp311-abi3-manylinux_2_28_x86_64.whl
 echo "3d7afd2cd64990e86aac6c26b1f4619a721192801725cf7bf0389ef0ed9a23b3  $wheel" | sha256sum --check
 python -m pip install -q --only-binary=:all: "./$wheel[oidc]" 'authlib==1.9.1'
 python -m pip check
-python -m synapse.app.homeserver --version
+python -c 'from importlib.metadata import version; import synapse.app.homeserver; assert version("matrix-synapse") == "1.167.1"; print("Synapse",version("matrix-synapse"))'
 python -m pip freeze --all | sort

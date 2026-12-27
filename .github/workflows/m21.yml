@@ -40,11 +40,38 @@ jobs:
         run: |
           $uri='https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
           $file=Join-Path $env:RUNNER_TEMP ubuntu.tar.gz
-          Invoke-WebRequest $uri -OutFile $file
+          curl.exe -fsSL --retry 3 --max-time 120 $uri -o $file
           if((Get-FileHash $file).Hash -ne 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'){throw 'base'}
           wsl.exe --import pilot C:\pilot $file --version 1
           if($LASTEXITCODE){throw 'WSL import'}
+      - name: Install Linux dependencies in WSL
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
           Get-Content tests/messenger/setup.sh -Raw | wsl.exe -d pilot -u root -- bash -c 'tr -d "\r" >/tmp/install; bash /tmp/install'
       - name: T211 isolate Linux service on Ubuntu
         if: runner.os == 'Linux'
         run: bash tests/messenger/setup.sh
+      - run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          rustup component add clippy rustfmt
+          rustc -Vv
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --quiet --bin psina --example lab-cert
+      - name: Verify the isolated issuer and homeserver
+        run: |
+          for file in messenger/*.mjs tests/messenger/*.mjs; do node --check "$file"; done
+          node tests/messenger/pilot.mjs
