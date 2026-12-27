@@ -136,7 +136,7 @@ export async function withBrowser(ctx,test){
         check(response.status===200);
         const me=JSON.parse(response.raw);
         check(me.user_id===expectedUserId && me.device_id===result.device_id && me.is_guest!==true);
-        return {userId:me.user_id,deviceId:me.device_id,accessToken:result.access_token,
+        return {userId:me.user_id,deviceId:me.device_id,accessToken:result.access_token,refreshToken:result.refresh_token,
           close:()=>session.close()};
       }catch{
         clearTimeout(timer);

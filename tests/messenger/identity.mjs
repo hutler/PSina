@@ -80,7 +80,7 @@ async function linkingClient(lab){
 
 async function setup(lab){
   const lead=await enroll(lab,null,'lead'), people={lead};
-  for(const name of ['admin','anna','ilya','vera','other'])people[name]=await enroll(lab,lead,name);
+  for(const name of ['admin','anna','ilya','vera','other','device'])people[name]=await enroll(lab,lead,name);
   const {admin,anna,ilya,vera}=people;
   const change=async(call,...args)=>{
     const {rows:[row]}=await lab.db.app.query('SELECT psina.'+call+' AS ok',args);
@@ -90,7 +90,7 @@ async function setup(lab){
   await change("create_team($1,'tide','crew','Crew')",lead.id);
   const restoreMember=person=>change("add_team_member($1,'crew',$2,clock_timestamp()+interval '60 days')",
     lead.id,person.id);
-  for(const person of [admin,anna,ilya,vera])await restoreMember(person);
+  for(const person of [admin,anna,ilya,vera,people.device])await restoreMember(person);
   lab.command('extension-admin',admin.id,'enable');
   const operator=api(lab,admin);
   const author=publisher(lab);
