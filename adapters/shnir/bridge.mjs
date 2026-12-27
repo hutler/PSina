@@ -18,6 +18,11 @@ export function scopes(project) {
   ];
 }
 
+// Opt in explicitly when mapping this local project. No legacy role implies it.
+export function detailScope(project) {
+  return {object_type:'project',object_id:project,operation:'detail.read'};
+}
+
 const inputs=new Map([['summary',[]],['search',['q']],['export',[]],
   ['dump',['event','file']],['attachment',['event','file']],['file',['event','file']]]);
 const pin=r=>JSON.stringify([r.request_id,r.version,r.object_type,r.object_id,r.operation]);
@@ -105,6 +110,62 @@ export function bridge({installation,project,call}) {
     return {actor:opened.actor,source:opened.source,run,open};
   }
 
+  // Only accept credentials from the server's OIDC rp.finish(). This separate
+  // capability never opens a legacy driver session, even for an operator.
+  async function loginDetail(site,credentials) {
+    const ref=context(site),version=epoch;
+    const {client,clientId,issuer,rp,project:projectId}=site;
+    const {claims,accessToken}=credentials;
+    const target=detailScope(project),expires=claims.exp*1000;
+    const text=value=>typeof value==='string' && value.length>0;
+    const human=value=>value.kind===undefined || value.kind==='human';
+    requireAccess([installation,project,projectId,ref.actor,ref.subject,issuer,clientId,accessToken].every(text) &&
+      human(credentials) && human(claims) && claims.sub===ref.subject &&
+      claims.iss===issuer && claims.azp===clientId && (claims.aud===clientId || same(claims.aud,[clientId])) &&
+      Number.isSafeInteger(claims.exp) && Date.now()<expires);
+
+    function grants() {
+      requireAccess(context(site)===ref && version===epoch && site.client===client && site.rp===rp &&
+        site.clientId===clientId && site.issuer===issuer && site.project===projectId &&
+        (site.kind===undefined || site.kind==='shnir') && Date.now()<expires);
+      const state=client.state();
+      requireAccess(state.installation===installation && !state.pendingAck && !state.reconcile &&
+        (state.mode==='managed' || (state.mode==='pilot' && state.pilot.includes(ref.actor))));
+      return state.assignments.filter(r=>human(r) && r.local_id===ref.actor && r.principal_id===ref.subject &&
+        (r.installation_id===undefined || r.installation_id===installation) &&
+        r.local_project===project && r.project_id===projectId && r.object_id===project &&
+        r.object_type===target.object_type && r.operation===target.operation && r.local_role===target.operation &&
+        text(r.request_id) && Number.isSafeInteger(r.version) && r.version>0 && Date.parse(r.expires_at)>Date.now());
+    }
+    const initial=new Set(grants().map(pin));
+    const current=()=>requireAccess(grants().some(r=>initial.has(pin(r))));
+    async function check() {
+      current();
+      // M06 validates the current session and assignment online. detail.read
+      // is outside its cacheable read list, including during network outages.
+      requireAccess(await client.check({kind:'human',access_token:accessToken,principal_id:ref.subject,
+        local_id:ref.actor,project_id:projectId,...target})===true);
+      current();
+    }
+    const info=await rp.userinfo(accessToken);
+    requireAccess(human(info) && info.sub===ref.subject);
+    await check();
+
+    // Trusted Shnir server code must enforce the local ACL, verify the issue
+    // belongs to this project and build a safe card in memory. Never stream or
+    // publish data from readCard before the second check has succeeded.
+    function withDetail(coordinates,readCard) {
+      return safe(async()=>{
+        requireAccess(same(coordinates,scope) && typeof readCard==='function');
+        await check();
+        const card=structuredClone(await readCard());
+        await check();
+        return card;
+      });
+    }
+    return {actor:ref.actor,source:'psina',withDetail};
+  }
+
   // The agent never receives a personal login. Accept one named tool, exactly
   // one mapped project and empty parameters, including on repeated requests.
   async function tool(site,name,fields,proof) {
@@ -127,5 +188,6 @@ export function bridge({installation,project,call}) {
       return data;
     });
   }
-  return {identify,link,mode,signIn:(site,credentials)=>safe(()=>login(site,credentials)),tool};
+  return {identify,link,mode,signIn:(site,credentials)=>safe(()=>login(site,credentials)),
+    signInDetail:(site,credentials)=>safe(()=>loginDetail(site,credentials)),tool};
 }

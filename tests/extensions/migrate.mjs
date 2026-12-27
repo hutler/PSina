@@ -21,6 +21,7 @@ const scripts = readdirSync('migrations').filter(x => x.endsWith('.sql')).sort()
 const latest = scripts.length;
 assert.equal(scripts[37]?.name, '038_service_registry.sql');
 assert.equal(scripts[38]?.name, '039_extension_trust.sql');
+assert.equal(scripts[45]?.name, '046_shnir_detail.sql');
 const legacySha256 = sha(scripts.slice(0, 37).map(({ name, sql }) => name + '\n' + sql).join(''));
 assert.equal(legacySha256, '11d171a514f5dd9bc30781daa2de7c407becb38e70463860f27cf86b6976a995');
 
@@ -97,7 +98,7 @@ async function schema(client) {
 const operations = [
   'lode/path/path.read', 'lode/path/path.write', 'lode/revision/revision.read', 'lode/revision/shelf.propose',
   'potaskuha/team/team.tasks', 'potaskuha/task/task.propose',
-  'shnir/summary/summary.read', 'shnir/project/operator', 'shnir/project/raw.read',
+  'shnir/summary/summary.read', 'shnir/project/operator', 'shnir/project/raw.read', 'shnir/project/detail.read',
   'smelter/channel/channel.package', 'smelter/project/runs.read', 'smelter/project/logs.read',
   'smelter/project/build.start', 'smelter/project/build.cancel', 'smelter/project/build.retry',
   'smelter/project/build.publish',
@@ -108,24 +109,29 @@ async function registry(client) {
     SELECT psina.registry_pristine() AS pristine,
       NOT EXISTS(SELECT FROM psina.extension_installations) AS empty,
       NOT psina.profile_operation('lode','path','article.read') AND
-      NOT psina.revision_operation('lode',2,'path','path.read') AS closed`);
+      NOT psina.revision_operation('lode',2,'path','path.read') AND
+      NOT psina.revision_operation('shnir',1,'project','detail.read') AND
+      NOT psina.revision_operation('shnir',3,'project','detail.read') AS closed`);
   assert.deepEqual(state, { pristine: true, empty: true, closed: true });
   const { rows: types } = await client.query(`
-    SELECT t.product,t.publisher_id,r.revision,r.digest,r.manifest
+    SELECT t.product,t.publisher_id,r.revision,r.digest,r.manifest,r.manifest::text AS canonical
       FROM psina.service_types t FULL JOIN psina.service_revisions r USING(product,publisher_id)
-      ORDER BY t.product COLLATE "C"`);
-  assert.deepEqual(types.map(x => x.product), ['lode', 'potaskuha', 'shnir', 'smelter']);
-  for (const { product, publisher_id, revision, digest: hash, manifest } of types) {
+      ORDER BY t.product COLLATE "C",r.revision`);
+  assert.deepEqual(types.map(x => [x.product, Number(x.revision)]),
+    [['lode', 1], ['potaskuha', 1], ['shnir', 1], ['shnir', 2], ['smelter', 1]]);
+  assert.notEqual(types[2].digest, types[3].digest);
+  for (const { product, publisher_id, revision, digest: hash, manifest, canonical } of types) {
     assert.equal(publisher_id, 'psina.builtin');
-    assert.equal(Number(revision), 1);
-    assert.match(hash, /^[a-f0-9]{64}$/);
-    const permissions = operations.filter(x => x.startsWith(product + '/')).map(x => x.split('/')[2]).sort();
-    assert.deepEqual(manifest, { service_type: product, schema_major: 1, revision: 1,
+    assert.equal(sha(canonical), hash);
+    const permissions = operations.filter(x => x.startsWith(product + '/'))
+      .map(x => x.split('/')[2]).filter(op => Number(revision) === 2 || op !== 'detail.read').sort();
+    assert.deepEqual(manifest, { service_type: product, schema_major: 1, revision: Number(revision),
       capabilities: { login: 'oidc', permissions } });
   }
   const { rows } = await client.query(`
     SELECT product,object_type,operation,psina.profile_operation(product,object_type,operation) AS allowed,
-      psina.revision_operation(product,1,object_type,operation) AS published FROM psina.service_operations`);
+      psina.revision_operation(product,CASE WHEN product='shnir' THEN 2 ELSE 1 END,object_type,operation)
+        AS published FROM psina.service_operations`);
   assert.ok(rows.every(x => x.allowed && x.published));
   assert.deepEqual(rows.map(x => [x.product, x.object_type, x.operation].join('/')).sort(), operations);
   return digest({ types, operations });
@@ -260,6 +266,47 @@ async function upgrade(db, fresh) {
     registryMatchesFresh: true, conflictRejected: true, postgres: info.server_version, ...report };
 }
 
+// Run the actual migrator from a committed, populated 045 ledger, and
+// compare all original revision documents as well as the product state.
+async function upgrade045(db, fresh) {
+  const c = db.migrator;
+  await install037(c);
+  await c.query('BEGIN');
+  try {
+    await c.query(`
+      SET LOCAL search_path=pg_catalog,pg_temp;
+      SELECT pg_advisory_xact_lock(1347635534,1);
+      ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`);
+    for (const { sql, version, checksum } of scripts.slice(37, 45)) {
+      await c.query(sql);
+      await c.query('INSERT INTO psina.schema_migrations(version,checksum) VALUES($1,$2)', [version, checksum]);
+    }
+    await c.query('COMMIT');
+  } catch (error) {
+    await c.query('ROLLBACK');
+    throw error;
+  }
+  await ledger(c, 45);
+  const old = await seedBaseline(c);
+  const first = async () => (await c.query(`
+    SELECT product,digest,manifest::text AS canonical FROM psina.service_revisions
+      WHERE revision=1 ORDER BY product COLLATE "C"`)).rows;
+  const original = await first();
+  assert.equal(original.length, 4);
+  const migrate = migrator(db);
+  const applied = migrate(latest - 45);
+  await ledger(c);
+  assert.deepEqual(await first(), original);
+  assert.equal(await registry(c), fresh.registrySha256);
+  assert.equal(await schema(c), fresh.schemaSha256);
+  assertPreserved(old, await snapshot(c));
+  assert.equal(migrate(0), 0);
+  assert.deepEqual(await first(), original);
+  const { rows } = await c.query(`
+    SELECT digest FROM psina.service_revisions WHERE product='shnir' ORDER BY revision`);
+  return { from: 45, applied, preserved: true, shnirDigests: rows.map(r => r.digest) };
+}
+
 let stage = 'binary';
 try {
   const binarySha256 = sha(readFileSync(binary));
@@ -269,12 +316,14 @@ try {
   const negative = await withPostgres(negatives);
   stage = 'upgrade';
   const migrated = await withPostgres(db => upgrade(db, fresh));
+  stage = 'upgrade045';
+  const from045 = await withPostgres(db => upgrade045(db, fresh));
   assert.equal(sha(readFileSync(binary)), binarySha256);
   const output = JSON.stringify({ test: 'T173', os: process.platform, node: process.version,
     revision: /^[0-9a-f]{40}$/.test(process.env.GITHUB_SHA) ? process.env.GITHUB_SHA : null,
     binarySha256, legacySha256, from: 37, to: latest,
     migrations: scripts.slice(37).map(({ name, checksum }) => ({ name, checksum })),
-    fresh, negative, migrated });
+    fresh, negative, migrated, from045 });
   if (process.env.RUNNER_TEMP) {
     writeFileSync(join(process.env.RUNNER_TEMP, 'extension-migration.json'), output + '\n', { flag: 'wx' });
   }
