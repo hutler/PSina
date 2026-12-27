@@ -71,6 +71,9 @@ async function configure(db,observer){
     resolve(target.root)===resolve(join(db.root,'data')),'wal_not_lab');
   const before=await one(observer,configuration);
   check(Math.floor(before.serverVersionNum/10000)===18,'wal_version');
+  const {events}=await one(observer,`SELECT count(*)::int AS events FROM pg_catalog.pg_wait_events
+    WHERE (type,name) IN (('IO','WalWrite'),('IO','WalSync'),('LWLock','WALWrite'))`);
+  check(events===3,'wal_event_catalog');
   check(before.fsync && before.synchronousCommit==='on' && before.fullPageWrites,'wal_durability');
   // ALTER SYSTEM requires separate, top-level statements. The entire
   // cluster is discarded by withPostgres. No change to durability or WAL.
@@ -87,7 +90,7 @@ async function configure(db,observer){
   // With these methods the write itself synchronizes WAL. In that case the
   // separate fsync counters can stay zero even with fsync enabled.
   const walSyncInWrite=['open_sync','open_datasync'].includes(settings.walSyncMethod);
-  return {...settings,walSyncInWrite,sampleMs};
+  return {...settings,walSyncInWrite,sampleMs,eventCatalogVerified:true};
 }
 
 async function collect(observer){

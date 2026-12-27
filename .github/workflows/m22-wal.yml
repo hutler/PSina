@@ -2,7 +2,7 @@ name: PSina T227 WAL and checkpoints
 on:
   push:
     branches: ['m22/**']
-    paths: ['.github/workflows/m22-wal.yml']
+    paths: ['.github/workflows/m22-wal.yml', 'tests/sdk/load/wal.mjs', 'tests/sdk/load/wal-pg.mjs', 'tests/sdk/load/wal-disk.ps1']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Verify the telemetry on a separate empty cluster
+      - name: Verify PG 18 wait event names and telemetry on a separate empty cluster
         shell: bash
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
