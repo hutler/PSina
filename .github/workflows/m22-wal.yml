@@ -1,12 +1,67 @@
 name: PSina T227 WAL and checkpoints
 on:
   push:
-    branches: ['m22/**']
+    branches: ['m22/**', 'ci/t227-048']
     paths: ['.github/workflows/m22-wal.yml', 'tests/sdk/load/wal.mjs', 'tests/sdk/load/wal-pg.mjs', 'tests/sdk/load/wal-disk.ps1', 'tests/sdk/load/pressure*.mjs']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  controls:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build the unchanged candidate for concurrency and short load tests
+        id: stock
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          cargo build --locked --bin psina --example lab-cert
+          ext=''
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          sha256sum "target/debug/psina$ext" > stock.sha256
+      - name: Reproduce 045 then verify 048, concurrent readers and revocation
+        run: node tests/sdk/load/locks.mjs --race | tee race.ndjson
+      - name: Short reference series with no instrumentation
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        run: node tests/sdk/load/run.mjs default
+      - name: Isolate slot exhaustion and simultaneous login reservations in a private build
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        run: node tests/sdk/load/pressure-local.mjs --disposable-test | tee queue.ndjson
+      - name: Verify the original build and sources
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        run: |
+          sha256sum --check stock.sha256
+          git diff --exit-code HEAD -- src migrations
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        with:
+          name: T227-controls-${{ matrix.os }}
+          path: |
+            stock.sha256
+            race.ndjson
+            queue.ndjson
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        with:
+          name: T227-short-${{ matrix.os }}
+          path: ${{ runner.temp }}/a22-load/
+          if-no-files-found: error
   build:
     strategy:
       fail-fast: false
@@ -64,6 +119,7 @@ jobs:
           - {os: windows-2022, series: core, control: forced, repeat: 1}
           - {os: windows-2022, series: combined, control: natural, repeat: 1}
           - {os: ubuntu-24.04, series: core, control: natural, repeat: 1}
+          - {os: ubuntu-24.04, series: combined, control: natural, repeat: 1}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 28
     defaults:
