@@ -1,14 +1,14 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { identifier, removed, types, validateBinding, validateEvent } from '../contract.mjs';
 
-const retention=30*86400000;
+export const retention=30*86400000;
 export function requireState(ok){
   if(!ok)throw Error('product_activity');
 }
 
 // The capture row is the product's transactional outbox. The relay can die
 // on either side of commit(): the position lives in the durable sender DB.
-export function feed(identity,stream,localProject,read,latest){
+export function feed(identity,stream,localProject,read,latest,position){
   const binding=validateBinding(identity);
   const object_type=types[binding.source];
   requireState(identifier(stream));
@@ -21,7 +21,12 @@ export function feed(identity,stream,localProject,read,latest){
   async function relay(sender){
     const state=sender.status(binding);
     requireState(!state.stream || stream===state.stream);
+    const high=Number(await position());
+    requireState(Number.isSafeInteger(high) && high>=state.sequence);
     const events=(await read(state.sequence)).map(envelope);
+    // Missing retention history requires an explicit recovery, even when
+    // every physical row is gone. Never reset an empty sender to the head.
+    requireState(events.length?events[0].sequence===state.sequence+1:state.sequence===high);
     if(events.length)sender.commit(binding,events);
     return events.length;
   }
@@ -32,7 +37,7 @@ export function feed(identity,stream,localProject,read,latest){
     const row=await latest(wanted.sequence);
     return row && same(wanted,envelope(row))?row:null;
   }
-  return Object.freeze({binding,localProject,relay,current});
+  return Object.freeze({binding,localProject,stream,relay,current});
 }
 
 // Called only by the authenticated, single-use read/open dispatcher. Neither
@@ -64,7 +69,7 @@ export function product(feed,inspect){
   }
   function path(event){
     const e=validateEvent(event,feed.binding);
-    if(feed.binding.source!=='files' || removed(e))return null;
+    if(feed.binding.source!=='files' || removed(e) || e.stream_id!==feed.stream)return null;
     requireState(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(e.object_id));
     return '/shares/'+e.object_id;
   }

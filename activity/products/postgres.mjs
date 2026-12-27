@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { feed, requireState } from './source.mjs';
+import { validateBinding } from '../contract.mjs';
+import { feed, requireState, retention } from './source.mjs';
 
 // Use a transactional counter instead of nextval. Concurrent commits on
 // one stream serialize on its row and a rollback consumes no position.
@@ -70,6 +71,7 @@ const identity=b=>JSON.stringify([b.studio,b.installation,b.project,b.source]);
 // admin is one dedicated owner connection, never a pool. Use a separate
 // reader at runtime. Nothing in the portal has SQL access to these tables.
 export async function installPostgres(admin,binding,{localProject=binding.project,objects=new Map(),schema='public'}={}){
+  binding=validateBinding(binding);
   const {source}=binding;
   requireState(Object.hasOwn(hooks,source) && (source!=='files' || localProject===binding.project));
   requireState(typeof schema==='string' && /^[a-z][a-z0-9_]{0,62}$/.test(schema));
@@ -103,13 +105,28 @@ export async function installPostgres(admin,binding,{localProject=binding.projec
 }
 
 export async function postgresFeed(reader,binding,localProject=binding.project){
+  const columns=binding.source==='lode'?'e.*,r.depot,r.branch,r.path,r.rev':'e.*';
+  const routes=binding.source==='lode'?` JOIN product_activity.streams s ON s.stream=e.stream
+    JOIN product_activity.routes r ON r.depot=s.local_project AND r.scope=e.ref`:'';
   const {rows:[{stream}]}=await reader.query(
     'SELECT stream FROM product_activity.streams WHERE binding=$1 AND local_project=$2',
     [identity(binding),localProject]);
   return feed(binding,stream,localProject,
     async n=>(await reader.query(
       'SELECT * FROM product_activity.events WHERE stream=$1 AND seq>$2 ORDER BY seq LIMIT 100',[stream,n])).rows,
-    async n=>(await reader.query(`SELECT e.* FROM product_activity.events e WHERE e.stream=$1 AND e.seq=$2
+    async n=>(await reader.query('SELECT '+columns+' FROM product_activity.events e'+routes+` WHERE e.stream=$1 AND e.seq=$2
       AND NOT EXISTS(SELECT FROM product_activity.events n WHERE n.stream=e.stream AND n.ref=e.ref AND n.seq>e.seq)`,
-      [stream,n])).rows[0]);
+      [stream,n])).rows[0],
+    async()=>(await reader.query('SELECT seq FROM product_activity.streams WHERE stream=$1',[stream])).rows[0].seq);
+}
+
+export async function prunePostgres(owner,binding,sender){
+  const state=sender.status(validateBinding(binding));
+  if(!state.stream)return 0;
+  const {rows:[row]}=await owner.query('SELECT stream,seq FROM product_activity.streams WHERE binding=$1',
+    [identity(binding)]);
+  requireState(row?.stream===state.stream && Number(row.seq)>=state.sequence);
+  return (await owner.query(`DELETE FROM product_activity.events WHERE stream=$1 AND seq<=$2
+    AND seq<coalesce((SELECT min(seq) FROM product_activity.events WHERE stream=$1 AND ms>$3),$2::bigint+1)`,
+    [state.stream,state.sequence,Date.now()-retention])).rowCount;
 }

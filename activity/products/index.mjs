@@ -1,20 +1,25 @@
 import { scope } from '../../adapters/lode/work.mjs';
 import { transfers } from '../../files/shares.mjs';
 import { product, requireState } from './source.mjs';
-export { installSQLite, sqliteFeed } from './sqlite.mjs';
-export { installPostgres, postgresFeed } from './postgres.mjs';
+export { installSQLite, sqliteFeed, pruneSQLite } from './sqlite.mjs';
+export { installPostgres, postgresFeed, prunePostgres } from './postgres.mjs';
 
 // Register only verified RP callback results in the trusted adapter process.
 // The portal supplies neither the product login nor the local user ID.
 function sessions(feed,rp,clientId,authenticate,inspect){
   const active=new Map();
+  let version=0;
+  const generation=person=>{
+    const row=active.get(person);
+    return row && row.until>Date.now()?row.version:0;
+  };
   async function signIn(login){
     const {claims:{sub,azp,exp,sid},accessToken}=login;
     requireState(azp===clientId && sub && sid && Number.isSafeInteger(exp) && exp*1000>Date.now());
     requireState((await rp.userinfo(accessToken)).sub===sub);
     const session=await authenticate(login);
     for(const [id,s] of active)if(s.until<=Date.now())active.delete(id);
-    active.set(sub,{...session,sid,until:exp*1000,accessToken});
+    active.set(sub,{...session,sid,until:exp*1000,accessToken,version:++version});
   }
   function signOut(sub,sid){
     if(active.get(sub)?.sid===sid)active.delete(sub);
@@ -26,7 +31,7 @@ function sessions(feed,rp,clientId,authenticate,inspect){
     const view=await inspect(current,person,row,live);
     return live()?view:null;
   });
-  return Object.freeze({...service,signIn,signOut});
+  return Object.freeze({...service,signIn,signOut,generation});
 }
 
 export function filesProduct({feed,store,authority,rp,clientId}){
@@ -69,7 +74,8 @@ export function adapterProduct({feed,site,adapter,objects=new Map()}){
     }
     if(source==='lode'){
       const target=mappings.get(ref);
-      requireState(target && target.depot===feed.localProject);
+      requireState(target && target.depot===feed.localProject && target.depot===row.depot &&
+        target.branch===row.branch && target.path===row.path && target.revision===Number(row.rev));
       const entry=await lode.read(user.token,ref,target);
       requireState(entry.path===target.path && entry.revision===target.revision && integer(entry.revision));
       return {type:'revision',revision:entry.revision};

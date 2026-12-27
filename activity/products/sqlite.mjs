@@ -2,7 +2,8 @@
 // No UDFs: the original executables write through their own connections.
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { feed, requireState } from './source.mjs';
+import { validateBinding } from '../contract.mjs';
+import { feed, requireState, retention } from './source.mjs';
 
 const tables=`
   CREATE TABLE IF NOT EXISTS activity_stream(
@@ -76,6 +77,7 @@ const hooks={
 };
 
 export function installSQLite(db,binding,{localProject=binding.project,objects=new Map()}={}){
+  binding=validateBinding(binding);
   const {source}=binding;
   requireState(Object.hasOwn(hooks,source) && typeof localProject==='string' && localProject.length>0);
   const identity=JSON.stringify([binding.studio,binding.installation,binding.project,source]);
@@ -126,7 +128,25 @@ export function sqliteFeed(db,binding,localProject=binding.project){
   const key=JSON.stringify([studio,installation,project,source]);
   const {stream}=db.prepare('SELECT stream FROM activity_stream WHERE binding=? AND local_project=?').get(key,localProject);
   const read=db.prepare('SELECT * FROM activity_event WHERE stream=? AND seq>? ORDER BY seq LIMIT 100');
-  const latest=db.prepare(`SELECT e.* FROM activity_event e WHERE e.stream=? AND e.seq=?
+  const columns=source==='lode'?'e.*,r.depot,r.branch,r.path,r.rev':'e.*';
+  const routes=source==='lode'?` JOIN activity_stream s ON s.stream=e.stream
+    JOIN activity_routes r ON r.depot=s.local_project AND r.scope=e.ref`:'';
+  const latest=db.prepare('SELECT '+columns+' FROM activity_event e'+routes+` WHERE e.stream=? AND e.seq=?
     AND NOT EXISTS(SELECT 1 FROM activity_event n WHERE n.stream=e.stream AND n.ref=e.ref AND n.seq>e.seq)`);
-  return feed(binding,stream,localProject,n=>read.all(stream,n),n=>latest.get(stream,n));
+  const position=db.prepare('SELECT seq FROM activity_stream WHERE stream=?');
+  return feed(binding,stream,localProject,n=>read.all(stream,n),n=>latest.get(stream,n),
+    ()=>position.get(stream).seq);
+}
+
+// Operator only. Delete a contiguous expired prefix behind the sender's
+// durable position. Keep the stream counter even after its final row expires.
+export function pruneSQLite(owner,binding,sender){
+  const state=sender.status(validateBinding(binding));
+  if(!state.stream)return 0;
+  const key=JSON.stringify([binding.studio,binding.installation,binding.project,binding.source]);
+  const row=owner.prepare('SELECT stream,seq FROM activity_stream WHERE binding=?').get(key);
+  requireState(row?.stream===state.stream && row.seq>=state.sequence);
+  return owner.prepare(`DELETE FROM activity_event WHERE stream=? AND seq<=?
+    AND seq<coalesce((SELECT min(seq) FROM activity_event WHERE stream=? AND ms>?),?)`)
+    .run(state.stream,state.sequence,state.stream,Date.now()-retention,state.sequence+1).changes;
 }

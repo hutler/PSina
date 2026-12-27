@@ -3,21 +3,46 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createJournal,createOutbox } from '../../activity/journal.mjs';
-import { createPortal } from '../../activity/portal.mjs';
-import { filesProduct,installPostgres,postgresFeed } from '../../activity/products/index.mjs';
+import { channel as capabilityChannel,createPortal } from '../../activity/portal.mjs';
+import { filesProduct,installPostgres,postgresFeed,prunePostgres,pruneSQLite } from '../../activity/products/index.mjs';
 import { exchange } from '../../scripts/account-lab.mjs';
 import { withFiles } from '../files/lab.mjs';
 import { png } from '../files/fixtures.mjs';
 
 export const channel=(source,installation)=>({source,studio:'tide',project:'tide',installation});
 
-export async function inspect(root,feed,product,subject,test){
+async function retention(owner,binding,sender){
+  const {stream,sequence}=sender.status(binding);
+  if(owner instanceof DatabaseSync){
+    owner.exec('BEGIN IMMEDIATE');
+    try{
+      assert.equal(pruneSQLite(owner,binding,sender),0);
+      owner.prepare('UPDATE activity_event SET ms=0 WHERE stream=? AND seq=1').run(stream);
+      assert.equal(pruneSQLite(owner,binding,sender),1);
+      assert.equal(pruneSQLite(owner,binding,sender),0);
+      assert.equal(owner.prepare('SELECT seq FROM activity_stream WHERE stream=?').get(stream).seq,sequence);
+    }finally{owner.exec('ROLLBACK');}
+  }else{
+    await owner.query('BEGIN');
+    try{
+      assert.equal(await prunePostgres(owner,binding,sender),0);
+      await owner.query('UPDATE product_activity.events SET ms=0 WHERE stream=$1 AND seq=1',[stream]);
+      assert.equal(await prunePostgres(owner,binding,sender),1);
+      assert.equal(await prunePostgres(owner,binding,sender),0);
+      const {rows:[row]}=await owner.query('SELECT seq FROM product_activity.streams WHERE stream=$1',[stream]);
+      assert.equal(Number(row.seq),sequence);
+    }finally{await owner.query('ROLLBACK');}
+  }
+}
+
+export async function inspect(root,owner,feed,product,subject,test){
   const {binding}=feed;
   const receiver=new DatabaseSync(join(root,randomUUID()+'.db'));
   const sender=new DatabaseSync(join(root,randomUUID()+'.db'));
   try{
     const journal=createJournal(receiver),outbox=createOutbox(sender);
     const portal=createPortal({journal,sources:[{binding,...product}]});
+    const matrix=[];
     const context=person=>({studio:binding.studio,person,session:'s',project:binding.project,
       installations:[binding.installation],live:()=>true});
     async function sync(){
@@ -49,13 +74,24 @@ export async function inspect(root,feed,product,subject,test){
       const ctx=context(person);
       await assert.rejects(portal.open(ctx,portal.cardId(ctx,binding,event)));
     }
-    async function visible(events,person=subject){
-      const ids=await read(events,person);
-      assert.equal(ids.length,1);
-      const event=events.find(e=>e.event_id===ids[0]);
-      assert.ok(event);
+    async function visible(events,{allow,hide,person=subject}){
+      // The oracle comes from the source operation, before invoking either
+      // the policy resolver or the portal. Never use a returned card as truth.
+      const expected=Object.freeze({allow,hide:Object.freeze([...hide]),person});
+      const refs=await Promise.all(events.map(async event=>(await feed.current(event)).ref));
+      const all=allow===null?[...hide]:[allow,...hide];
+      assert.deepEqual([...refs].sort(),all.sort());
+      const event=allow===null?null:events[refs.indexOf(expected.allow)];
+      const ids=event?[event.event_id]:[];
+      matrix.push({allowed:ids.length,hidden:expected.hide.length});
+      assert.deepEqual(await read(events,expected.person),ids);
       const ctx=context(person);
       const page=await portal.page(ctx,{source:binding.source});
+      if(!event){
+        assert.deepEqual(page,{items:[],total:0,counts:{},next:null});
+        for(const hidden of events)await denied(hidden,person);
+        return null;
+      }
       assert.equal(page.total,1);
       assert.deepEqual(page.counts,{[binding.source]:1});
       const [card]=page.items;
@@ -73,9 +109,12 @@ export async function inspect(root,feed,product,subject,test){
       return event;
     }
     const details=await test({sync,read,view,visible,denied});
+    await retention(owner,binding,outbox);
+    assert.equal(await feed.relay(outbox),0);
     assert.equal(journal.issues(binding).length,0);
-    return {...details,positions:outbox.status(binding).sequence,duplicateDelivered:true,
-      portalOpened:true,wrongBindingDenied:true,revocationChecked:true};
+    assert.ok(matrix.some(r=>r.allowed===1) && matrix.some(r=>!r.allowed && r.hidden>0));
+    return {...details,matrix,positions:outbox.status(binding).sequence,duplicateDelivered:true,
+      pruned:true,portalOpened:true,wrongBindingDenied:true,revocationChecked:true};
   }finally{sender.close();receiver.close();}
 }
 
@@ -109,30 +148,38 @@ export function files(){
     };
     const file=await write('/files',png);
     assert.equal(file.state,'ready');
-    await product.signIn(await ctx.login(ilya));
+    const ilyaSession=await ctx.login(ilya);
+    await product.signIn(ilyaSession);
     await product.signIn(await ctx.login(vera));
     const grant=recipient=>write('/shares',{file:file.id,recipient:recipient.id});
     const first=await grant(ilya);
     const second=await grant(vera);
-    return inspect(storage.db.root,feed,product,ilya.id,async({sync,visible,denied})=>{
+    return inspect(storage.db.root,storage.admin,feed,product,ilya.id,async({sync,visible,denied})=>{
       const before=await sync();
       assert.equal(before.length,2);
-      const event=await visible(before);
+      const event=await visible(before,{allow:first.id,hide:[second.id]});
       assert.equal(event.object_id,first.id);
-      assert.equal((await visible(before,vera.id)).object_id,second.id);
+      assert.equal((await visible(before,{allow:second.id,hide:[first.id],person:vera.id})).object_id,second.id);
       await denied(event,vera.id);
+      const channel=capabilityChannel({binding,...product});
+      const active={studio:binding.studio,person:ilya.id,session:'s',project:binding.project,
+        installations:[binding.installation],live:()=>true};
+      const old=channel.issue(active,'open',[event]);
+      product.signOut(ilya.id,ilyaSession.claims.sid);
+      await product.signIn(await ctx.login(ilya));
+      await assert.rejects(channel.consume(old,active,'open',[event],AbortSignal.timeout(1000)));
       const path=product.path(event);
       assert.equal(path,'/shares/'+first.id);
       assert.equal((await request(path,reader)).status,200);
       await write(path+'/revoke',{},200);
       await denied(event); // native denial wins even before the next relay
       assert.equal((await request(path,reader)).status,404);
-      assert.deepEqual((await sync()).map(e=>e.object_id),[second.id]);
+      await visible(await sync(),{allow:null,hide:[second.id]});
       const next=await grant(ilya);
       assert.notEqual(next.id,first.id);
-      assert.equal((await visible(await sync())).object_id,next.id);
+      assert.equal((await visible(await sync(),{allow:next.id,hide:[second.id]})).object_id,next.id);
       await denied(event);
-      return {newId:true,oldLinkDenied:true,recipientIsolation:true};
+      return {newId:true,oldLinkDenied:true,recipientIsolation:true,staleSessionProofDenied:true};
     });
   });
 }

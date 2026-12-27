@@ -4,7 +4,7 @@ import { mkdtempSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from 'pg';
-import { adapterProduct,installPostgres,installSQLite,postgresFeed } from '../../activity/products/index.mjs';
+import { adapterProduct,installPostgres,installSQLite,postgresFeed,sqliteFeed } from '../../activity/products/index.mjs';
 import { bridge as taskBridge } from '../../adapters/potask/bridge.mjs';
 import { bridge as buildBridge } from '../../adapters/smelter/bridge.mjs';
 import { bridge as reportBridge,scopes } from '../../adapters/shnir/bridge.mjs';
@@ -45,8 +45,8 @@ export function potask(){
         const make=(team_id,assignee_id)=>act(manager.token,'task.create',{
           title:secret(),description:secret(),team_id,assignee_id});
         const allowed=await make(f.team,f.owner);
-        await make(f.qa,f.owner);
-        await make(f.team,manager.user_id);
+        const hidden=await make(f.qa,f.owner);
+        const reassigned=await make(f.team,manager.user_id);
         const adapter=taskBridge({installation,call:api.bridge,team_id:f.team});
         const grant={object_type:'team',object_id:f.team,operation:'team.tasks'};
         const site=await connect({installation,kind:'potaskuha',local_id:f.owner,local_project:f.project,
@@ -56,19 +56,21 @@ export function potask(){
         await site.grant(grant);
         const service=adapterProduct({feed,site,adapter});
         await service.signIn(await site.login());
-        return await inspect(root,feed,service,site.subject,async({sync,visible,denied,view,read})=>{
+        return await inspect(root,native,feed,service,site.subject,async({sync,visible,denied,view})=>{
           const events=await sync();
           assert.equal(events.length,3);
-          const event=await visible(events);
+          const event=await visible(events,{allow:allowed.id,hide:[hidden.id,reassigned.id]});
           assert.deepEqual(await view(event),{type:'task',revision:allowed.revision});
           await act(manager.token,'task.update',{task_id:allowed.id,expected_revision:allowed.revision,
             assignee_id:manager.user_id});
           await denied(event);
-          assert.deepEqual(await read(await sync()),[]);
-          await make(f.team,f.owner);
-          const next=await visible(await sync());
+          const hide=[allowed.id,hidden.id,reassigned.id];
+          await visible(await sync(),{allow:null,hide});
+          const fresh=await make(f.team,f.owner);
+          const next=await visible(await sync(),{allow:fresh.id,hide});
           await site.revoke(grant);
           await denied(next);
+          await visible(await sync(),{allow:null,hide:[fresh.id,...hide]});
           return {sha256:api.sha256,rollback:true,hiddenTeam:true,assigneeChanged:true};
         });
       }finally{native.close();}
@@ -106,15 +108,16 @@ async function depot(context,name,test){
     await site.grant();
     const service=adapterProduct({feed,site,adapter,objects});
     await service.signIn(await site.login());
-    return await inspect(dir,feed,service,site.subject,async({sync,visible,denied,view})=>{
+    return await inspect(dir,sqlite??pg,feed,service,site.subject,async({sync,visible,denied,view})=>{
       const events=await sync();
       assert.equal(events.length,2);
-      const event=await visible(events);
+      const event=await visible(events,{allow:'rev2',hide:['private2']});
       assert.deepEqual(await view(event),{type:'revision',revision:2});
       await denied(events.find(e=>e!==event));
       await test({event,service,site,binding});
       await site.revoke(targets[0]);
       await denied(event);
+      await visible(events,{allow:null,hide:['rev2','private2']});
       return {aclChecked:true};
     });
   }finally{sqlite?.close();await pg?.end();await server.close();}
@@ -142,9 +145,17 @@ export function smelter(){
     process.env.ECOSYSTEM_PACKAGE='tide-one';
     try {store=seedBuild(db.root);} finally {delete process.env.ECOSYSTEM_PACKAGE;}
     const installation='smelter';
-    const native=writer(join(store.root,'smelter.db')),host=launch(store.root);
+    // Smelter initializes its schema and WAL on startup. Finish the DDL
+    // before spawn and wait for an actual reply before reopening SQLite.
+    const file=join(store.root,'smelter.db'),binding=channel('smelter',installation);
+    const admin=writer(file);
+    try {installSQLite(admin,binding);} finally {admin.close();}
+    const host=launch(store.root);
+    let native;
     try{
-      const feed=installSQLite(native,channel('smelter',installation));
+      assert.equal((await host.call({op:'shared',token:store.token('reader')})).role,'reader');
+      native=writer(file);
+      const feed=sqliteFeed(native,binding);
       const a=secret(),b=secret();
       const qa={object_type:'channel',object_id:'qa',operation:'channel.package'};
       const release={...qa,object_id:'release-candidate'};
@@ -168,24 +179,26 @@ export function smelter(){
       const before=await reader.run('head',{channel:'qa'});
       const releaseHead=await ops.run('head',{channel:'release-candidate'});
       await assert.rejects(reader.run('start',{request_id:randomUUID()}),{code:'denied'});
-      return await inspect(store.root,feed,service,site.subject,async({sync,visible,denied,view})=>{
+      return await inspect(store.root,native,feed,service,site.subject,async({sync,visible,denied,view})=>{
         const events=await sync();
         assert.equal(events.length,2);
-        const event=await visible(events);
+        const expected={allow:'qa',hide:['release-candidate']};
+        const event=await visible(events,expected);
         assert.deepEqual(await view(event),{type:'build',size:before.size});
         const {attempt,run,sha256}=releaseHead;
         const moved=await ops.run('publish',{channel:'qa',attempt,run,sha256,
           expected_id:before.event,request_id:randomUUID(),confirm:true});
         assert.notEqual(moved.event,before.event);
         await denied(event);
-        const next=await visible(await sync());
+        const next=await visible(await sync(),expected);
         assert.ok(next.event_id!==event.event_id && next.object_version>event.object_version);
         assert.deepEqual(await view(next),{type:'build',size:releaseHead.size});
         await site.revoke(qa);
         await denied(next);
+        await visible(await sync(),{allow:null,hide:['qa','release-candidate']});
         return {sha256:store.sha256,staleBuildDenied:true,startDenied:true};
       });
-    }finally{native.close();await host.close();}
+    }finally{native?.close();await host.close();}
   });
 }
 
@@ -218,14 +231,16 @@ export function shnir(){
         await submit('north-sender','north');
         assert.equal(native.prepare('SELECT seq FROM activity_stream').get().seq,0);
         await submit('sender',project);
-        return await inspect(root,feed,service,site.subject,async({sync,visible,denied,view})=>{
-          const event=await visible(await sync());
+        return await inspect(root,native,feed,service,site.subject,async({sync,visible,denied,view})=>{
+          const expected={allow:'summary',hide:[]};
+          const event=await visible(await sync(),expected);
           assert.deepEqual(await view(event),{type:'summary',items:[{severity:'error',count:3}]});
           site.stopAdapter();
           await denied(event);
+          await visible(await sync(),{allow:null,hide:['summary']});
           await site.startAdapter();
           await service.signIn(await site.login());
-          assert.deepEqual(await visible(await sync()),event);
+          assert.deepEqual(await visible(await sync(),expected),event);
           await site.revoke(targets[0]);
           await denied(event);
           return {sha256:api.sha256,noRaw:true,isolated:true,reconnected:true};
