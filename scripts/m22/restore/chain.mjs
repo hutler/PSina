@@ -1,5 +1,5 @@
-// Real M15 images and restored servers. The trust boundary here is only
-// process separation on a disposable runner. No changes to the signed tools.
+// Real M15 images and restored servers. The local witness is always required.
+// The cross-runner rehearsal adds a second gate before each transfer.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -34,7 +34,8 @@ async function checkpoint(c){
   });
 }
 
-function holder(dir,scope){
+function holder(dir,scope,remote){
+  const acceptedRows=[];
   const database=join(dir,'custody.sqlite');
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(SystemRoot|windir)$/i.test(k)));
   let tip=null,count=0,processes=0;
@@ -53,7 +54,10 @@ function holder(dir,scope){
         try{
           const reply=JSON.parse(output);
           assert.equal(code,reply.ok?0:1);
-          if(reply.ok && action!=='audit')assert.equal(reply.tip,sha(JSON.stringify(row)));
+          if(reply.ok && action!=='audit'){
+            assert.equal(reply.tip,sha(JSON.stringify(row)));
+            if(remote)acceptedRows.push(row);
+          }
           ok(reply);
         }catch(e){fail(e);}
       });
@@ -71,6 +75,7 @@ function holder(dir,scope){
   }
   async function write(action,head,target){
     accepted(await send(action,head,target));
+    if(remote && action==='complete' && count===10)await remote(acceptedRows);
   }
   async function refuse(reason,...args){
     assert.deepEqual(await send(...args),{ok:false,reason});
@@ -82,6 +87,7 @@ function holder(dir,scope){
     accepted(winners[0]);
     assert.deepEqual(replies.filter(r=>!r.ok),[{ok:false,reason:'stale_receipt'}]);
     await refuse('not_releasable','claim',head,target);
+    if(remote)await remote(acceptedRows);
   }
   // With the custodian stopped, simulate an unavailable, corrupt and
   // internally consistent but older ledger. No automatic re-enrollment.
@@ -295,10 +301,10 @@ async function roundtrip(lab,a,b,w,step){
   });
 }
 
-export async function exerciseCustody(binarySha256,step){
+export async function exerciseCustody(binarySha256,step,remote){
   const dir=restricted(mkdtempSync(join(tmpdir(),'psina-custodian-')));
   try{
-    const w=holder(dir,sha(binarySha256+randomBytes(32).toString('hex')));
+    const w=holder(dir,sha(binarySha256+randomBytes(32).toString('hex')),remote);
     return await withAccounts(lab=>vault(a=>vault(b=>roundtrip(lab,a,b,w,step))),
       {stablePorts:true,oidc:true});
   }finally{rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}

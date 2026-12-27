@@ -214,6 +214,7 @@ async function lineage(ctx,server,store) {
       assert.ok(same(await summary.run('search',{q:sh.northEvent.marker}),{items:[]}));
       denied.push('Shnir other project search');
 
+      let recovery,denyRepeated;
       async function exclude(){
         const before=performance.now();
         await taskSite.exclude();
@@ -229,6 +230,7 @@ async function lineage(ctx,server,store) {
         await reject('revoked revision',read(),null);
         await reject('revoked package',session.run('package',{...location,offset:0}));
         await reject('revoked summary',summary.run('summary'));
+        if(process.env.PSINA_M22==='native')await denyRepeated();
         for(const [site,identity] of clients) {
           assert.equal(await site.check(identity.accessToken),false);
           assert.equal(site.client.state().assignments.length,0);
@@ -245,13 +247,15 @@ async function lineage(ctx,server,store) {
         for(const [site,login] of [...clients,...external])
           await assert.rejects(site.rp.userinfo(login.accessToken));
         await deniedProducts();
+        const copies=await recovery.verify();
+        await deniedProducts();
         return {resynchronized:clients.length,oldTokensRejected:clients.length+external.length,
-          oldReadsDenied:4,remainingRights:0,retainedStores:true};
+          oldReadsDenied:4,repeatedReadsDenied:4,remainingRights:0,retainedStores:true,copies};
       }
       let syncMs;
       if(process.env.PSINA_M22==='native'){
         const {journey}=await import('../tests/pilot/journey.mjs');
-        const run=await journey(ctx,{exclude,denied:deniedProducts,resync,async repeat(person){
+        async function repeat(person){
           for(const [site,original] of clients){
             const login=await site.login(person);
             assert.ok(login.claims.azp===site.clientId && login.claims.iss===ctx.lab.base &&
@@ -259,6 +263,13 @@ async function lineage(ctx,server,store) {
             external.push([site,login]);
           }
           const [[,tasks],[,revisions],[,builds],[,reportsLogin]]=external;
+          // Reopening an exclusive adapter invalidates its bound sessions.
+          // Open the second set of product sessions after the backups so the
+          // exclusion is exercised with working sessions on all four sites.
+          const previousSummary=await summary.run('summary');
+          const {captureStores}=await import('../tests/pilot/stores.mjs');
+          recovery=await captureStores({base:db.root,identities:external,
+            store,server,sm,root,entry,source,result,record});
           const newTasks=await pt.signIn(taskSite,tasks);
           assert.deepEqual(await newTasks.run('task.get',{task_id:f.task.id}),card);
           const newReader=await adapter.signIn(sourceSite,revisions);
@@ -269,9 +280,18 @@ async function lineage(ctx,server,store) {
           for await(const part of newBuild.stream('package',location)) parts.push(part);
           assert.equal(hash(Buffer.concat(parts)),entry.sha256);
           const newReport=await errors.signIn(reportSite,reportsLogin);
-          assert.deepEqual(await newReport.run('summary'),await summary.run('summary'));
-        }});
-        syncMs=run.syncMs;
+          assert.deepEqual(await newReport.run('summary'),previousSummary);
+          denyRepeated=async()=>{
+            await reject('revoked external task',newTasks.run('task.get',{task_id:f.task.id}));
+            await reject('revoked external revision',reader.read(newReader.token,'rev2',target),null);
+            await reject('revoked external package',newBuild.run('package',{...location,offset:0}));
+            await reject('revoked external summary',newReport.run('summary'));
+          };
+        }
+        try{
+          const run=await journey(ctx,{exclude,denied:deniedProducts,resync,repeat});
+          syncMs=run.syncMs;
+        }finally{recovery?.close();}
       }else{
         syncMs=await exclude();
         await deniedProducts();

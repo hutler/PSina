@@ -4,6 +4,10 @@ on:
     branches: ['m22/**']
     paths-ignore:
       - '.github/workflows/m22-pilot.yml'
+      - '.github/workflows/m22-custody.yml'
+      - '.github/actions/m22-wire/**'
+      - 'scripts/m22/restore/remote.mjs'
+      - 'tests/pilot/stores.mjs'
       - '.github/workflows/m16-products.yml'
       - 'scripts/test-ecosystem.mjs'
       - 'tests/sdk/load/**'
