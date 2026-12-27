@@ -150,10 +150,7 @@ fn destination(origin: &str, ip: &str) -> Result<(Url, SocketAddr)> {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 })
-                && (s != "localhost" || address.is_loopback()) =>
-        {
-            ()
-        }
+                && (s != "localhost" || address.is_loopback()) => {}
         _ => return Err(BAD),
     }
     Ok((url, SocketAddr::new(address.into(), port)))

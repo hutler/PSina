@@ -83,6 +83,9 @@ jobs:
       - name: T174 verify pinned publishers, signed bytes and unchanged registration
         if: always() && steps.build.outcome == 'success'
         run: node --input-type=module -e "import {testSignatures} from './tests/extensions/signature.mjs'; await testSignatures()"
+      - name: T174 prove endpoints, credentials and pinned logout
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/extensions/trust.mjs
       - name: Check formatting and lint
         if: always()
         run: |

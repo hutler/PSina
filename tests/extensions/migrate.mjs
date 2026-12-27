@@ -144,7 +144,13 @@ function facts(data) {
   return digest({
     grants: sort(grantFacts), rules: sort(data.profile_rules),
     streams: sort(data.adapter_streams.map(s => [s.installation_id, s.mode, s.sequence, s.generation, s.last_ack])),
-    inventories: sort(data.adapter_inventories.map(i => [i.installation_id, i.target_mode, i.approved_by, i.report])),
+    inventories: sort(data.adapter_inventories.map(i => {
+      // The report embeds the random primary key. Compare the relationship
+      // across labs, retaining the exact UUID in the before/after snapshot.
+      const {inventory_id, ...report} = i.report;
+      assert.equal(inventory_id, i.inventory_id);
+      return [i.installation_id, i.target_mode, i.approved_by, report];
+    })),
     authors: sort(data.profile_versions.map(v => [v.project_id, v.profile_id, v.version, v.author_id])),
   });
 }
