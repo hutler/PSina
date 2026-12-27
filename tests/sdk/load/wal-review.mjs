@@ -64,6 +64,7 @@ try{
       const {wal,waits,disk,samples}=data;
       reject('samples',{samples:samples.slice(1)});
       reject('settings',{wal:{...wal,settings:{...wal.settings,fsync:false}}});
+      reject('settings',{wal:{...wal,settings:{...wal.settings,eventCatalogVerified:false}}});
       reject('events',{wal:{...wal,events:[]}});
       reject('control',{wal:{...wal,commands:[]}});
       reject('coverage',{waits:waits.filter(w=>Math.abs(w.at-wal.origin-175000)>6000)});
@@ -76,6 +77,8 @@ try{
     result.series.push(summary);
     console.log(JSON.stringify({name,errors:summary.all.errors,checkpointCount:summary.completed,gaps:summary.gaps}));
   }
+  assert.ok(result.series.some(s=>s.os==='windows-2022' && s.all.writeTicks>0),
+    'No direct Windows IO:WalWrite observations, attribution inconclusive');
   result.thresholdsMet=result.series.every(s=>s.thresholdsMet);
   assert.equal(run.conclusion,result.thresholdsMet?'success':'failure');
   writeFileSync(join(out,'audit.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});

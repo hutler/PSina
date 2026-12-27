@@ -38,6 +38,7 @@ function summarize(rows){
     waitTicks:total(rows,'ticks'),writeTicks:total(rows,'writeTicks'),syncTicks:total(rows,'syncTicks'),
     walLockTicks:total(rows,'walLockTicks'),adapterBlockedTicks:total(rows,'adapterBlockedTicks'),
     ioAndBlockedTicks:total(rows,'ioAndBlockedTicks'),peakAdapterMs:peak(rows,'adapterMs'),
+    adapterWriteTicks:total(rows,'adapterWriteTicks'),writerLockTicks:total(rows,'writerLockTicks'),
     volumeWrites:volume,volumeWriteMs:ratio(total(rows,'volumeTime'),volume),
     p95VolumeMs:p95(rows.map(r=>r.volumeMs)),peakWriteQueue:volume?peak(rows,'writeQueue'):null,
     secondsWithVolumeSample:rows.filter(r=>r.volumeSamples).length};
@@ -56,7 +57,7 @@ export function verify(data,expected){
     start===core.start && run.elapsedMs>=span*ms && run.elapsedMs===core.elapsedMs &&
     /^[a-f0-9]{64}$/.test(core.binarySha256) && run.binarySha256===core.binarySha256,'identity');
   const {settings:s,rows,commands,events}=wal;
-  valid(s.fsync===true && s.fullPageWrites===true && s.synchronousCommit==='on' &&
+  valid(s.eventCatalogVerified===true && s.fsync===true && s.fullPageWrites===true && s.synchronousCommit==='on' &&
     s.trackIoTiming===true && s.trackWalIoTiming===true && s.logCheckpoints===true && s.logEpochPrefix===true &&
     s.checkpointTimeoutSec===300 && s.checkpointCompletionTarget===.9 && s.serverVersionNum===180007 &&
     s.walSyncInWrite===['open_sync','open_datasync'].includes(s.walSyncMethod) &&
@@ -66,7 +67,8 @@ export function verify(data,expected){
   const gaps={pg:coverage(rows,start,5000),waits:coverage(waits,start,5000)};
   if(windows)gaps.disk=coverage(disk,start,7000);
   const bins=Array.from({length:span},(_,second)=>({second,errors:0,decisionsFailed:0,maxMs:0,dispatchMs:0,
-    ticks:0,writeTicks:0,syncTicks:0,walLockTicks:0,adapterBlockedTicks:0,ioAndBlockedTicks:0,adapterMs:0,
+    ticks:0,writeTicks:0,syncTicks:0,walLockTicks:0,writerLockTicks:0,adapterWriteTicks:0,
+    adapterBlockedTicks:0,ioAndBlockedTicks:0,adapterMs:0,
     volumeTime:0,volumeWrites:0,volumeBytes:0,writeQueue:null,volumeMs:null,volumeSamples:0,
     pgSamples:0,walWrites:0,walWriteMs:0,walSyncs:0,walSyncMs:0,walBytes:0,walFullPageImages:0,walBuffersFull:0,
     checkpoint:false,edge:false}));
@@ -98,14 +100,17 @@ export function verify(data,expected){
   valid(!core.exposed && core.falseAllows===0 && core.leaks===0 && core.revoked===true && run.revoked===true &&
     core.queue.pending===0 && core.queue.logout===0 && finite(core.queue.delivery) && core.queue.delivery<=60000,'safety');
   for(const w of waits){
-    valid([w.walwait,w.walwriteio,w.walsyncio,w.wallock,w.waitingadapter,w.active,w.locked,
+    valid([w.walwait,w.walwriteio,w.walsyncio,w.wallock,w.walwritelock,w.adapterwalwrite,w.io,w.waitingadapter,w.active,w.locked,
       w.blockedbyadapter,w.adapter].every(integer) && w.walwriteio+w.walsyncio+w.wallock<=w.walwait &&
+      w.adapterwalwrite<=w.walwriteio && w.adapterwalwrite<=w.io && w.walwritelock<=w.wallock &&
       w.walwait<=w.active && w.waitingadapter<=w.adapter && w.waitingadapter<=w.locked &&
       w.blockedbyadapter<=w.locked && w.locked<=w.active && Number.isInteger(w.adapterms),'waits');
     const b=bin(w.at);
     if(!b)continue;
     b.ticks++;
     if(w.walwriteio)b.writeTicks++;
+    if(w.adapterwalwrite)b.adapterWriteTicks++;
+    if(w.walwritelock)b.writerLockTicks++;
     if(w.walsyncio)b.syncTicks++;
     if(w.wallock)b.walLockTicks++;
     if(w.waitingadapter)b.adapterBlockedTicks++;
@@ -157,6 +162,21 @@ export function verify(data,expected){
     forced[i].end!==null && forced[i].start>=c.at-start-100 && forced[i].end<=c.end-start+100):
     !forced.length && checkpoints.some(p=>p.timed && p.end!==null),'events');
   const first=rows[0],last=rows.at(-1);
+  // An overlap is time evidence only. A sampled wait can belong to a different
+  // connection, and short requests can fall entirely between observations.
+  const overlap={errors:0,observed:0,write:0,adapterWrite:0,sync:0,writerLock:0,checkpoint:0};
+  for(const sample of samples){
+    if(sample.ok)continue;
+    overlap.errors++;
+    const from=start+sample.atMs,to=from+sample.latencyMs;
+    const during=waits.filter(row=>row.at>=from && row.at<to);
+    if(during.length)overlap.observed++;
+    if(during.some(r=>r.walwriteio))overlap.write++;
+    if(during.some(r=>r.adapterwalwrite))overlap.adapterWrite++;
+    if(during.some(r=>r.walsyncio))overlap.sync++;
+    if(during.some(r=>r.walwritelock))overlap.writerLock++;
+    if(checkpoints.some(p=>from-start<(p.end??Infinity) && to-start>p.start))overlap.checkpoint++;
+  }
   const completed=last.checkpoints-first.checkpoints;
   valid(completed>=1 && completed<=checkpoints.length && (mode!=='forced' ||
     last.checkpointRequested-first.checkpointRequested>=2),'events');
@@ -186,7 +206,7 @@ export function verify(data,expected){
   const hot=new Set([hottest('maxMs'),hottest('walWriteMs'),hottest('writeTicks'),hottest('errors')]);
   if(windows)hot.add(hottest('volumeMs'));
   const worst=[...hot].map(b=>({second:b.second,nearby:window(b.second*ms,1000,2000)}));
-  const summary={...expected,binary:core.binarySha256,settings:s,gaps,checkpoints,completed,
+  const summary={...expected,binary:core.binarySha256,settings:s,gaps,checkpoints,completed,overlap,
     warm:summarize(bins.slice(0,300)),online:summarize(bins.slice(300)),all:summarize(bins),
     inCheckpoint:summarize(bins.filter(b=>b.checkpoint)),outside:summarize(bins.filter(b=>!b.checkpoint)),
     nearEdge:summarize(bins.filter(b=>b.edge)),errorSeconds:summarize(bins.filter(b=>b.errors)),episodes,
