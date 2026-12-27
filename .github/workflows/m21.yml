@@ -1,0 +1,50 @@
+name: PSina M21 messenger
+on:
+  push:
+    branches: ['m21/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  messenger:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: T211 verify the upstream Element Web archive
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/element-hq/element-web/releases/download/v1.12.38/element-v1.12.38.tar.gz -o element.tar.gz
+          echo 'ecd24924da6c39a4d2bd73ec8855f710306435bb578705976fb8e8c8071e133c  element.tar.gz' | sha256sum --check
+          mkdir element
+          tar -xzf element.tar.gz --strip-components=1 -C element
+          test -s element/index.html
+          echo "ELEMENT_DIR=$RUNNER_TEMP/element" >> "$GITHUB_ENV"
+      - name: T211 isolate Linux service on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $uri='https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
+          $file=Join-Path $env:RUNNER_TEMP ubuntu.tar.gz
+          Invoke-WebRequest $uri -OutFile $file
+          if((Get-FileHash $file).Hash -ne 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'){throw 'base'}
+          wsl.exe --import pilot C:\pilot $file --version 1
+          if($LASTEXITCODE){throw 'WSL import'}
+          Get-Content tests/messenger/setup.sh -Raw | wsl.exe -d pilot -u root -- bash -c 'tr -d "\r" >/tmp/install; bash /tmp/install'
+      - name: T211 isolate Linux service on Ubuntu
+        if: runner.os == 'Linux'
+        run: bash tests/messenger/setup.sh
