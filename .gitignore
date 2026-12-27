@@ -12,3 +12,4 @@
 *.key
 *.pem
 *.pk8
+/files/checker/node_modules/
