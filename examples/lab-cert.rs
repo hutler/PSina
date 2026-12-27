@@ -31,6 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "127.0.0.2",
             "127.0.0.3",
             "127.0.0.4",
+            "127.0.0.5",
+            "127.0.0.6",
         ]
         .map(String::from)
         .to_vec(),
