@@ -3,15 +3,16 @@
 // are controlled. Nothing in this test permits an offline positive answer.
 import assert from 'node:assert/strict';
 import {request} from 'node:https';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,randomUUID,randomBytes} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {exchange} from '../../scripts/account-lab.mjs';
 import {withFiles} from './lab.mjs';
 import {jpeg,png,makePDF,largePNG} from './fixtures.mjs';
 import {scan} from '../../files/scan.mjs';
 import {blockSize} from '../../files/download.mjs';
+import {backup,restore,reconcile} from '../../files/maintenance.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 let clock=Date.now(),intercept=null,quarantine=true;
@@ -69,7 +70,8 @@ async function run(ctx){
     assert.equal(reply.status,status);
     return reply.body.length?JSON.parse(reply.body):{};
   }
-  const writer=await login(anna),reader=await login(ilya),unrelated=await login(vera),guest=await login(other);
+  let writer=await login(anna);
+  const reader=await login(ilya),unrelated=await login(vera),guest=await login(other);
   await ctx.login(north,403);
   const upload=(data,type='image/png',status=201,extra={})=>{
     const name='sensitive-'+randomUUID()+'.'+type.split('/')[1];
@@ -213,7 +215,31 @@ async function run(ctx){
   assert.ok(names.every(s=>!logs.includes(s)) && !logs.includes(base.id+'/content') &&
     !logs.includes(writer.Cookie) && !logs.includes(reader['X-CSRF']));
   assert.ok(blocks.every(b=>b.length<=blockSize && b.checkedMs<5000));
-  return {...report,formats,denials,lifetimes,stops,metrics:ctx.metrics(),
+  const metrics=ctx.metrics();
+  await ctx.store.clean();
+  const preRestore=await create(second.id,24,vera.id);
+  const dir=dirname(storage.root);
+  const archive=join(dir,'copy'),keyFile=join(dir,'key');
+  mkdirSync(archive,{mode:0o700});
+  writeFileSync(keyFile,randomBytes(32),{mode:0o600,flag:'wx'});
+  const profile={...storage,now:()=>clock,archive,keyFile};
+  await backup(profile);
+  await revoke(preRestore.id);
+  await deny(unrelated,preRestore.id);
+  await restore(profile);
+  await deny(unrelated,preRestore.id);
+  await ctx.stop();
+  await assert.rejects(ctx.restart(),{message:'unavailable'});
+  const proof=await reconcile(profile);
+  assert.ok(proof.verified && proof.epoch===2);
+  await ctx.restart();
+  writer=await login(anna);
+  const newReader=await login(vera);
+  await deny(newReader,preRestore.id);
+  const replacement=await create(second.id,24,vera.id);
+  assert.notEqual(replacement.id,preRestore.id);
+  assert.equal(hash((await get(newReader,replacement.id)).body),hash(png));
+  return {...report,formats,denials,lifetimes,stops,metrics,realRestore:true,
     deniedBytes:0,quarantineRetry:true,newVersionIndependent:true,rehireDenied:true};
 }
 

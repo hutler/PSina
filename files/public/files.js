@@ -133,7 +133,7 @@
       }
     }
     const response = await fetch(url, {
-      method:mutation?.method ?? 'GET', headers, body, mode:'same-origin', credentials:'same-origin',
+      method:mutation ? (mutation.method ?? 'POST') : 'GET', headers, body, mode:'same-origin', credentials:'same-origin',
       cache:'no-store', redirect:'error', signal:AbortSignal.any([signal, AbortSignal.timeout(mutation ? 90000 : 10000)]),
     });
     if (!response.ok) throw Object.assign(new Error(), { status:response.status });

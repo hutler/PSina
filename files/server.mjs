@@ -124,7 +124,7 @@ export async function startFiles({host='127.0.0.1',origin,issuer,cert,key,ca,cli
         return decision;
       };
       const user={actor,check,live};
-      requireThat(!req.headers.origin||req.headers.origin===origin);
+      requireThat(!req.headers.origin||req.headers.origin===origin,'csrf');
       if((get||head) && kind==='shares' && uuid(id) && op==='content' && parts.length===3){
         requireThat(!['cross-site','same-site'].includes(req.headers['sec-fetch-site']));
         return await download({req,res,user,id,shares,store,onBlock});

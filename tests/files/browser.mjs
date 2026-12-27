@@ -11,6 +11,7 @@ const action=name=>'[data-action="'+name+'"]';
 const ready=(page,selector)=>page.locator(selector).waitFor({state:'visible'});
 const count=(page,n)=>page.waitForFunction(num=>document.querySelector('#count')?.textContent===String(num),n);
 let stage='setup';
+const responses=[];
 
 async function exercise(ctx){
   const {lab,people,origin}=ctx;
@@ -35,6 +36,11 @@ async function exercise(ctx){
       context.setDefaultTimeout(18000);
       const page=await context.newPage();
       page.on('pageerror',()=>errors++);
+      page.on('response',response=>{
+        const url=new URL(response.url());
+        if(url.origin===origin && ['/session','/files','/shares','/logout'].includes(url.pathname))
+          responses.push([url.pathname,response.status()]);
+      });
       page.on('request',req=>{
         if(![origin,lab.base].includes(new URL(req.url()).origin))unexpected++;
         if(req.method()==='POST' && req.url()===origin+'/shares')submissions++;
@@ -103,7 +109,12 @@ async function exercise(ctx){
     stage='upload';
     await anna.locator('#upload').click();
     await anna.locator('#file').setInputFiles({name:forbidden,mimeType:'image/png',buffer:png});
-    await anna.locator('#send').click();
+    const [upload]=await Promise.all([
+      anna.waitForResponse(r=>r.url()===origin+'/files' && r.request().method()==='POST'),
+      anna.locator('#send').click()
+    ]);
+    assert.equal(upload.status(),201);
+    assert.equal((await upload.json()).state,'ready');
     await ready(anna,action('share'));
     assert.ok(await anna.locator('h3').innerText()===forbidden);
     await photo(anna,'ready');
@@ -193,6 +204,7 @@ try { await withFiles(exercise); }
 catch(error){
   // The driver includes full URLs, credentials and response bodies in some exceptions.
   const line=Number(/browser\.mjs:(\d+):/.exec(String(error.stack))?.[1]) || undefined;
-  console.error(JSON.stringify({test:'T196',stage,line}));
+  const frames=[...String(error.stack).matchAll(/([\w-]+\.mjs):(\d+):/g)].slice(0,6).map(x=>x[1]+':'+x[2]);
+  console.error(JSON.stringify({test:'T196',stage,line,frames,responses:responses.slice(-8)}));
   process.exitCode=1;
 }

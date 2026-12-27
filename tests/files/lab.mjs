@@ -11,7 +11,11 @@ export async function withFiles(test,{now=Date.now,onBlock,scanner=scan}={}){
     const options={...ctx.options,store,now,onBlock,log:s=>messages.push(s)};
     let app=await startFiles(options);
     const stop=async()=>{if(app)await app.close();app=null;};
-    const restart=async()=>{await stop();app=await startFiles(options);};
+    const restart=async()=>{
+      await stop();
+      const current=await openStore({...db,now,scan:scanner});
+      app=await startFiles({...options,store:current});
+    };
     try{
       return await test({...ctx,storage:db,origin:app.origin,store,stop,restart,
         logs:()=>messages.join('\n'),metrics:()=>app.metrics()});
