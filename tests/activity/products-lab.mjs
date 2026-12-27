@@ -41,7 +41,18 @@ export async function inspect(root,owner,feed,product,subject,test){
   const sender=new DatabaseSync(join(root,randomUUID()+'.db'));
   try{
     const journal=createJournal(receiver),outbox=createOutbox(sender);
-    const portal=createPortal({journal,sources:[{binding,...product}]});
+    const portal=createPortal({journal,sources:[{binding,...product,async resolve(input){
+      const start=performance.now();
+      try{
+        const ids=await product.resolve(input);
+        console.log(JSON.stringify({check:binding.source,op:input.operation,result:ids.length,
+          ms:Math.round(performance.now()-start),expired:input.signal.aborted}));
+        return ids;
+      }catch(error){
+        console.log(JSON.stringify({check:binding.source,op:input.operation,failed:true}));
+        throw error;
+      }
+    }}]});
     const matrix=[];
     const context=person=>({studio:binding.studio,person,session:'s',project:binding.project,
       installations:[binding.installation],live:()=>true});
@@ -124,7 +135,17 @@ export function files(){
     const binding=channel('files',ctx.installation);
     await installPostgres(storage.admin,binding);
     const feed=await postgresFeed(storage.pool,binding);
-    const product=filesProduct({...ctx,feed,clientId:ctx.options.clientId});
+    function measure(stage,fn){
+      return async(...args)=>{
+        const start=performance.now();
+        let success=false;
+        try{const result=await fn(...args);success=true;return result;}
+        finally{console.log(JSON.stringify({stage,success,ms:Math.round(performance.now()-start)}));}
+      };
+    }
+    const product=filesProduct({...ctx,feed:{...feed,current:measure('current',feed.current)},
+      store:{...ctx.store,tx:measure('tx',ctx.store.tx)},authority:measure('decision',ctx.authority),
+      clientId:ctx.options.clientId});
     const request=(path,headers={},method='GET',body)=>exchange(origin+path,lab.ca,method,headers,body);
     async function session(person){
       const start=await request('/login');
