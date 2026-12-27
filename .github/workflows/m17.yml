@@ -70,12 +70,15 @@ jobs:
           ref: 6d813f77055237942dd6a4f6346d32f5f1a4780e
           path: old-037
           persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: previous
+        with:
+          key: registry-037-${{ runner.os }}-${{ hashFiles('compiler.txt') }}-6d813f77055237942dd6a4f6346d32f5f1a4780e
+          path: old-037/target/debug/psina${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Build isolated predecessor for the recovery rehearsal
+        if: steps.previous.outputs.cache-hit != 'true'
         run: |
-          cargo build --locked --quiet --bin psina --manifest-path old-037/Cargo.toml --target-dir target
-          suffix=${{ runner.os == 'Windows' && '.exe' || '' }}
-          cp "target/debug/psina$suffix" "old-037/psina$suffix"
-          cargo clean --target-dir target -p psina
+          cargo build --locked --quiet --bin psina --manifest-path old-037/Cargo.toml --target-dir old-037/target
       - name: T172 validate manifests and the closed capability vocabulary
         id: build
         run: |
@@ -106,7 +109,7 @@ jobs:
       - name: T177 fence, restore and reconcile outstanding withdrawals
         if: always() && steps.build.outcome == 'success'
         env:
-          PSINA_PRIOR: old-037/psina${{ runner.os == 'Windows' && '.exe' || '' }}
+          PSINA_PRIOR: old-037/target/debug/psina${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node tests/extensions/rollback.mjs
       - name: Check formatting and lint
         if: always()
