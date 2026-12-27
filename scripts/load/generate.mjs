@@ -149,6 +149,20 @@ export async function generate(c,onStart){
   check(first.ok,'initial_login_failed');
   await exchange(0,first.cookie);
   check((await decide(0,pool[0])).ok && (await decide(4,pool[0])).ok,'initial_decision_failed');
+  if(pilot){
+    // Let each of the four decision connections execute the real statement
+    // repeatedly before the open-loop burst. No retries or discarded errors.
+    const cold=[];
+    try{
+      for(let index=0;index<40;index++){
+        const begin=performance.now();
+        const r=await decide(index,pool[0]);
+        cold.push({index,status:r.status,ok:r.ok,leak:r.leak,allowed:r.allowed,
+          effect:r.effect,latencyMs:performance.now()-begin});
+        check(r.ok && !r.leak,'connection_preparation_failed');
+      }
+    }finally{save(join(c.out,'preparation.json'),cold);}
+  }
   const p=pilot?diagnostic:profiles[mode],totalMs=(p.duration+p.warmup)*1000;
   const reserved=1+Math.ceil((p.duration+p.warmup)*p.logins/p.rotate);
   const recurring=scale.people-reserved;

@@ -5,7 +5,7 @@ import {request} from 'node:https';
 import {join} from 'node:path';
 
 export function peer(lab,name) {
-  if (!['a','b','c','d'].includes(name)) throw new Error('Unknown fixture peer');
+  if (!['a','b','c','d','e','f'].includes(name)) throw new Error('Unknown fixture peer');
   const file = suffix => readFileSync(join(lab.db.root,'tls',name + '-' + suffix + '.pem'));
   const cert = file('cert'), key = file('key');
   const fingerprint = createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');

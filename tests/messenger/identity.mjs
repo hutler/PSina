@@ -21,7 +21,7 @@ import { publisher } from '../extensions/signature.mjs';
 const project='tide', installation='messenger-a', product='studio.messenger', host='127.0.0.2';
 const key=()=>({idempotency_key:randomUUID()});
 
-async function prepare(lab){
+export async function prepare(lab){
   const save=data=>{
     const file=join(lab.db.root,randomUUID());
     writeFileSync(file,data,{flag:'wx',mode:0o600});
@@ -56,7 +56,7 @@ async function prepare(lab){
   }
 }
 
-async function linkingClient(lab){
+export async function linkingClient(lab){
   const host='127.0.0.3';
   const listener=createServer();
   listener.listen(0,host);

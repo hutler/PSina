@@ -145,7 +145,14 @@ export async function withBrowser(ctx,test){
       }
     }
 
-    return await test({element,signIn,browserVersion:browser.version()});
+    async function closePortal(){
+      check(workspaceServer);
+      const endpoint=workspaceServer.origin;
+      await workspaceServer.close();
+      workspaceServer=undefined;
+      return endpoint;
+    }
+    return await test({element,signIn,closePortal,browserVersion:browser.version()});
   }finally{
     await browser?.close().catch(()=>{});
     await workspaceServer?.close().catch(()=>{});

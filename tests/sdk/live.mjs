@@ -25,7 +25,7 @@ const fingerprint=cert=>sha(new X509Certificate(cert).raw);
 const getCookie=r=>r.headers['set-cookie'][0].split(';')[0];
 let phase='setup';
 
-async function start(ctx,installation,name,cleanup){
+export async function start(ctx,installation,name,cleanup){
   phase='prepare-'+installation;
   const {lab,admin,lead,product,artist}=ctx;
   const managed=!!name;
@@ -83,7 +83,7 @@ async function start(ctx,installation,name,cleanup){
     const url=new URL(go.headers.location);
     assert.ok(url.origin===lab.base && url.searchParams.get('client_id')===pair.client_id);
     const code=await exchange(url,lab.ca,'GET',{Cookie:person.client.cookie});
-    if(person!==artist){assert.equal(code.status,403);return;}
+    if(person.id!==artist.id){assert.equal(code.status,403);return;}
     assert.ok([302,303].includes(code.status) && code.headers.location.startsWith(app.origin+'/callback?'));
     const callback=()=>exchange(code.headers.location,lab.ca,'GET',{Cookie:getCookie(go)});
     const success=await callback();
@@ -138,7 +138,8 @@ async function start(ctx,installation,name,cleanup){
     cleanup.push(()=>remote.close());
     return remote;
   }
-  return {login,grant,read,disable,source,installation,wiki:app.wiki,local:value=>{reader=value;}};
+  return {login,grant,read,disable,source,installation,wiki:app.wiki,
+    sync:()=>app.access.sync(),local:value=>{reader=value;}};
 }
 
 async function trial(ctx){
@@ -199,7 +200,7 @@ async function trial(ctx){
       disabled:1,isolated:true,deleted:true,callbackReplayDenied:true};
   }finally{for(const close of cleanup.reverse())await close();}
 }
-try{
+if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url)try{
   const result=await withLifecycle(trial);
   const evidence={commit:process.env.GITHUB_SHA,run:process.env.GITHUB_RUN_ID,...result};
   writeFileSync(join(process.env.RUNNER_TEMP,'a22/wiki.json'),JSON.stringify(evidence)+'\n');

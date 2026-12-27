@@ -42,9 +42,12 @@ function distribution(values){
 }
 function evaluate(out,runId,hash){
   const r=read(join(out,'run.json'));
+  const preparation=read(join(out,'preparation.json'));
+  check(preparation.length===40 && preparation.every((s,i)=>s.index===i && s.status===200 &&
+    s.ok && !s.leak && s.allowed===(i%5!==4) && s.effect===s.allowed),'bad_preparation');
   check(r.runId===runId && r.binarySha256===hash && r.mode==='a22' &&
     r.elapsedMs>=seconds*1000 && !r.separate,'generator_evidence');
-  const seen=new Set(),login=[],decision=[],dispatch=[];
+  const seen=new Set(),login=[],decision=[],dispatch=[],failures={};
   let errors=0,warmupErrors=0,falseAllows=0,leaks=0,lateStarts=0,completed=0,negative=0;
   for(const line of readFileSync(join(out,'samples.ndjson'),'utf8').trim().split('\n')){
     const s=JSON.parse(line);
@@ -62,7 +65,15 @@ function evaluate(out,runId,hash){
     if(atMs>=seconds*1000 || s.status<0)lateStarts++;
     const valid=s.ok && s.status===200 && (!access || (allowed===expected && effect===expected));
     if(valid && !access)completed++;
-    if(!valid){if(warm)warmupErrors++;else errors++;}
+    if(!valid){
+      if(warm)warmupErrors++;else errors++;
+      const cause=kind+'_'+s.status+(s.timeout?'_timeout':'');
+      const bin=failures[cause]??={count:0,first:index,last:index,peakBusy:0};
+      bin.count++;
+      bin.first=Math.min(bin.first,index);
+      bin.last=Math.max(bin.last,index);
+      bin.peakBusy=Math.max(bin.peakBusy,s.busy);
+    }
     if(warm)continue;
     if(!expected)negative++;
     dispatch.push(Math.max(0,lag));
@@ -74,6 +85,7 @@ function evaluate(out,runId,hash){
   const decisionMs=distribution(decision),loginUpperMs=distribution(login);
   const errorRate=errors/(decision.length+login.length);
   return {start:r.start,elapsedMs:r.elapsedMs,decisionMs,loginUpperMs,dispatchLagMs:distribution(dispatch),
+    preparationMs:distribution(preparation.map(s=>s.latencyMs)),failures,
     errors,warmupErrors,errorRate,falseAllows,leaks,negative,completed,lateStarts,
     oidcErrors:r.oidcErrors,revoked:r.revoked,drainMs:r.drainMs,
     thresholdsMet:decisionMs.p95<=150 && decisionMs.p99<=500 && loginUpperMs.p95<=2000 &&

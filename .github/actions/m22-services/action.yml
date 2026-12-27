@@ -1,0 +1,36 @@
+name: Prepare the A22 browser and file service
+description: Verify Element, stage Synapse and install scanner dependencies
+runs:
+  using: composite
+  steps:
+      - shell: bash
+        run: npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+      - name: T211 verify the upstream Element Web archive
+        shell: bash
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/element-hq/element-web/releases/download/v1.12.38/element-v1.12.38.tar.gz -o element.tar.gz
+          echo 'ecd24924da6c39a4d2bd73ec8855f710306435bb578705976fb8e8c8071e133c  element.tar.gz' | sha256sum --check
+          mkdir element
+          tar -xzf element.tar.gz --strip-components=1 -C element
+          test -s element/index.html
+          echo "ELEMENT_DIR=$RUNNER_TEMP/element" >> "$GITHUB_ENV"
+      - shell: bash
+        run: python tests/messenger/packages.py
+      - name: T211 isolate Linux service on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          $dir=Join-Path $env:RUNNER_TEMP m21packages
+          $file=Join-Path $dir qemu.exe
+          curl.exe -fsSL --retry 3 --max-time 180 https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe -o $file
+          if((Get-FileHash $file -Algorithm SHA512).Hash -ne 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8'){throw 'QEMU'}
+          7z x -y "-o$dir/qemu" $file
+          & "$dir/qemu/qemu-system-x86_64.exe" --version
+          python tests/messenger/initramfs.py
+      - name: T211 isolate Linux service on Ubuntu
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tests/messenger/setup.sh
