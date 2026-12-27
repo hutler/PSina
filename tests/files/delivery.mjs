@@ -72,6 +72,25 @@ async function run(ctx){
   }
   let writer=await login(anna);
   const reader=await login(ilya),unrelated=await login(vera),guest=await login(other);
+  const member=await login(people.admin);
+  const linked=async()=>JSON.parse((await raw('/session','GET',member)).body).linked;
+  assert.equal(await linked(),false);
+  const adapter=async(action,body={})=>{
+    const response=await people.admin.client.post('adapter',{action,installation:ctx.installation,...body});
+    assert.equal(response.status,200);
+    return response.body;
+  };
+  const {id,challenge}=await adapter('begin-link');
+  await mutate(guest,'/link/prove',{id,challenge},404);
+  const proof={'Idempotency-Key':randomUUID()};
+  for(let n=0;n<2;n++)assert.equal((await mutate(member,'/link/prove',{id,challenge},200,proof)).id,id);
+  assert.equal(await linked(),false);
+  await adapter('consent',{id,accept:true,local_id:people.admin.id});
+  const activate={'Idempotency-Key':randomUUID()};
+  for(let n=0;n<2;n++)assert.ok((await mutate(member,'/link/activate',{id},200,activate)).linked);
+  assert.equal(await linked(),true);
+  assert.ok(!ctx.logs().includes(challenge) && !lab.logs().includes(challenge));
+  report.firstLink=true;
   await ctx.login(north,403);
   const upload=(data,type='image/png',status=201,extra={})=>{
     const name='sensitive-'+randomUUID()+'.'+type.split('/')[1];
@@ -139,7 +158,7 @@ async function run(ctx){
     file=item.id;
   }
   let base=await create(file);
-  for(const user of [{},writer,unrelated,guest])await deny(user,base.id);
+  for(const user of [{},writer,unrelated,guest,member])await deny(user,base.id);
   await deny(reader,randomUUID());
   closed(await raw('/files/'+file,'GET',reader));
   await mutate(guest,'/shares',{file,recipient:ilya.id},404);

@@ -131,7 +131,7 @@ export function transfers({store,project,now=Date.now,hours=[1,24,168]}) {
         [actor,project,received.map(r=>r.id)]);
       return new Set(items.filter(r=>active(r,epoch,now())).map(r=>r.id));
     });
-    return {project,person:{id:actor,name:person.name},recipients,
+    return {project,linked:person.linked,canUpload:!!canUpload,person:{id:actor,name:person.name},recipients,
       files:rows.files.map(f=>({...f,size:Number(f.size)})),sent,received:received.filter(r=>live.has(r.id))};
   }
   return {create,revoke,authorize,dashboard,metadata};

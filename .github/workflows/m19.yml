@@ -6,6 +6,11 @@ on:
 permissions:
   contents: read
 jobs:
+  regression:
+    uses: ./.github/workflows/m18.yml
+    permissions:
+      contents: read
+      actions: read
   files:
     strategy:
       fail-fast: false

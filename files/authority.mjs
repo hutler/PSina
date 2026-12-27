@@ -50,6 +50,9 @@ export function createAuthority({ origin, installation, project, cert, key, ca }
     if (operation === 'session') {
       requireAccess(typeof answer.name === 'string' && answer.name.length > 0);
       result.name = answer.name;
+      requireAccess(typeof answer.linked==='boolean' && (answer.attempt===null || uuid(answer.attempt)));
+      result.linked = answer.linked;
+      result.attempt = answer.attempt;
     }
     return result;
   }
@@ -60,12 +63,14 @@ export function createAuthority({ origin, installation, project, cert, key, ca }
   check.recipients = ({accessToken,actor}) => decide({accessToken,actor,operation:'recipients'});
   check.probe = async () => { requireAccess((await send({action:'probe'}))?.ok === true); };
   check.prove = async ({accessToken,actor,id:link,challenge}) => {
-    await check({accessToken,actor,operation:'session'});
+    const identity=await check({accessToken,actor,operation:'session'});
+    requireAccess(!identity.linked && identity.attempt===link);
     requireAccess(uuid(link) && typeof challenge === 'string' && challenge.length > 0);
     requireAccess((await send({action:'prove',id:link,challenge,local_id:actor,method:'interactive'}))?.ok === true);
   };
   check.activate = async ({accessToken,actor,id:link,receiptId}) => {
-    await check({accessToken,actor,operation:'session'});
+    const identity=await check({accessToken,actor,operation:'session'});
+    requireAccess(identity.linked || identity.attempt===link);
     requireAccess(uuid(link) && uuid(receiptId));
     const reply = await send({action:'activate',id:link,receipt_id:receiptId,local_id:actor});
     requireAccess(reply?.ok === true && reply.local_id === actor && reply.receipt_id === receiptId);

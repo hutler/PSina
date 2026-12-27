@@ -100,6 +100,27 @@ async function exercise(ctx){
       assert.equal(JSON.parse(checks.text).received.length,0);
       for(const r of checks.results)assert.deepEqual(r,{status:404,size:0,metadata:false});
     }
+    stage='link';
+    const member=await signIn(people.admin);
+    await ready(member,'#connect');
+    await photo(member,'link');
+    const identity=async(action,body={})=>{
+      const response=await people.admin.client.post('adapter',{action,installation:ctx.installation,...body});
+      assert.equal(response.status,200);
+      return response.body;
+    };
+    const attempt=await identity('begin-link');
+    await member.locator('#connect').click();
+    await member.locator('#attempt').fill(attempt.id);
+    await member.locator('#challenge').fill(attempt.challenge);
+    await member.locator('#send').click();
+    await ready(member,'#dialog .hint');
+    assert.ok(!(await member.content()).includes(attempt.challenge));
+    await identity('consent',{id:attempt.id,local_id:people.admin.id,accept:true});
+    await member.locator('#send').click();
+    await ready(member,'#received');
+    assert.equal(await member.locator('#upload').isVisible(),false);
+    await member.context().close();
     stage='sign-in';
     const ilya=await signIn(people.ilya);
     await ilya.locator('#received').click();
@@ -193,7 +214,7 @@ async function exercise(ctx){
     assert.equal(unexpected,0);
     const output=JSON.stringify({test:'T196',commit:process.env.GITHUB_SHA,os:process.platform,
       node:process.version,browser:browser.version(),screens,errors,unexpected,submissions,
-      inbox:[0,1,0],byteMatch:true,forwardDenied:true,revocation:true},null,2);
+      accountLinked:true,inbox:[0,1,0],byteMatch:true,forwardDenied:true,revocation:true},null,2);
     clean(output);
     writeFileSync(join(dir,'report.json'),output+'\n',{flag:'wx'});
     console.log(JSON.stringify({test:'T196',screens:screens.length,submissions,errors,unexpected}));

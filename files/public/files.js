@@ -58,7 +58,7 @@
   const dates = new Intl.DateTimeFormat('ru-RU', { dateStyle:'medium', timeStyle:'short' });
   const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits:1 });
   const tabs = ['files','received','sent'];
-  let session, selected = 'files', generation = 0, pending, opener;
+  let session, selected = 'files', generation = 0, pending, opener, provedId;
   const dialog = $('dialog');
   const message = (text = '', error = false) => {
     const target = $(dialog.open ? 'result' : 'message');
@@ -93,6 +93,7 @@
     invalidate();
     dismiss(false);
     session = null;
+    provedId = null;
     $('account').hidden = $('desk').hidden = true;
     $('intro').hidden = false;
     for (const id of ['welcome','items','count','message','project','person']) $(id).replaceChildren();
@@ -159,9 +160,13 @@
         current.focused = item;
         selected = 'received';
       }
+      // The user switches tabs to consent in PSina. An unchanged session
+      // must not recreate the form, even if the directory order changes.
+      if (dialog.open && current.linked === false && session?.linked === false) return;
       if (!force && JSON.stringify(current) === JSON.stringify(session)) return;
       if (dialog.open) dismiss(false);
       session = current;
+      if (current.linked !== false) provedId = null;
       $('welcome').replaceChildren();
       $('person').textContent = current.person.name;
       $('project').textContent = current.project;
@@ -193,6 +198,10 @@
     } catch (error) {
       if (generation !== id) return;
       invalidate();
+      if (session?.linked === false && [400,404,409].includes(error.status)) {
+        if (url === '/link/prove') return message('Не удалось проверить данные. Сверьте ID и код действующей попытки в кабинете PSina.',true);
+        if (url === '/link/activate') return message('Проверьте согласие в кабинете PSina и повторите. Если попытка истекла, начните заново.',true);
+      }
       if (error.status === 401 || error.status === 403 || error.status === 404) return unavailable(error);
       const text = error.status === 413 ? 'Файл превышает лимит. Выберите файл меньшего размера.' :
         error.status === 429 ? 'Достигнут лимит. Повторите запрос позже.' :
@@ -257,6 +266,15 @@
     message(note);
     const area = $('items');
     area.replaceChildren();
+    $('sections').hidden = session.linked === false;
+    $('upload').hidden = !session.canUpload;
+    if (session.linked === false) {
+      area.append(box('empty',document.querySelector('#intro .art').cloneNode(true),
+        el('h2','Свяжите аккаунты'),
+        el('p','Подтвердите свой аккаунт в кабинете PSina. Права на работу с файлами выдаются отдельно.'),
+        button(provedId ? 'Продолжить привязку' : 'Связать с PSina',connect,'primary','connect')));
+      return;
+    }
     for (const section of tabs) {
       if (section === selected) $(section).setAttribute('aria-current', 'page');
       else $(section).removeAttribute('aria-current');
@@ -266,7 +284,8 @@
     for (const item of visible) area.append(entry(item,selected));
     if (!visible.length) {
       const [title, body] = {
-        files:['Добавьте первый файл','Загрузите PDF, PNG или JPEG. После проверки файл можно передать коллеге из проекта.'],
+        files:session.canUpload ? ['Добавьте первый файл','Загрузите PDF, PNG или JPEG. После проверки файл можно передать коллеге из проекта.'] :
+          ['Загрузка недоступна','Для загрузки нужно разрешение в проекте. Доступные вам файлы появятся в разделе «Полученные».'],
         sent:['Пока нет передач','После отправки здесь появятся получатели, сроки и состояние каждой передачи.'],
         received:['Пока нет полученных файлов','Здесь появятся файлы, которыми коллеги поделились с вами.'],
       }[selected];
@@ -277,6 +296,7 @@
   function form(trigger, title, action, send, fields, danger = false) {
     modal(trigger, title);
     const form = el('form');
+    form.autocomplete = 'off';
     const submit = el('button', action, danger ? 'confirm' : 'primary', 'send');
     submit.type = 'submit';
     form.append(...fields, box('actions', button('Отмена', () => dismiss()), submit));
@@ -288,6 +308,62 @@
     };
     $('content').append(form);
     form.querySelector('input,select,button').focus();
+  }
+  function connect(trigger) {
+    if (pending?.write || session?.linked !== false) return;
+    if (provedId) {
+      const id = provedId;
+      const restart = button('Ввести другую попытку', () => {
+        provedId = null;
+        trigger.textContent = 'Связать с PSina';
+        connect(trigger);
+      });
+      form(trigger,'2 из 2 · Согласие в PSina','Завершить привязку', key => {
+        mutate('/link/activate',{key,data:{id}}, result => {
+          if (result.linked !== true) return unavailable();
+          provedId = null;
+          return updated('files','Аккаунт связан с PSina. Права на работу с файлами выдаются отдельно.');
+        });
+      }, [el('p','В кабинете PSina нажмите «Проверить привязку». Сверьте ID в продукте и подтвердите привязку. Затем вернитесь сюда.'),
+        box('hint',el('strong',session.person.name),el('p','ID в продукте · ' + session.person.id)),restart]);
+      $('title').tabIndex = -1;
+      $('title').focus();
+      return;
+    }
+    const attempt = el('input',null,'','attempt');
+    const code = el('input',null,'','challenge');
+    for (const input of [attempt,code]) {
+      input.required = true;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.autocapitalize = 'none';
+      input.oninput = () => input.setCustomValidity('');
+    }
+    code.type = 'password';
+    code.autocomplete = 'one-time-code';
+    // Keep only the retry key for this attempt if the response is lost.
+    let retry;
+    form(trigger,'1 из 2 · Связать с PSina','Проверить код',key => {
+      const id = attempt.value.trim().toLowerCase();
+      const challenge = code.value.trim().toLowerCase();
+      if (!uuid.test(id)) {
+        attempt.setCustomValidity('Скопируйте ID попытки целиком, включая дефисы.');
+        return attempt.reportValidity();
+      }
+      if (!/^[0-9a-f]{64}$/.test(challenge)) {
+        code.setCustomValidity('Код содержит 64 символа от 0 до 9 и от a до f.');
+        return code.reportValidity();
+      }
+      code.value = '';
+      if (retry?.id !== id) retry = {id,key};
+      mutate('/link/prove',{key:retry.key,data:{id,challenge}}, result => {
+        if (result.id !== id) return unavailable();
+        provedId = id;
+        trigger.textContent = 'Продолжить привязку';
+        connect(trigger);
+      });
+    }, [el('p','В другой вкладке откройте «Привязки» в кабинете PSina и нажмите «Привязать» у файлового сервиса. Скопируйте данные своей попытки сюда.'),
+      field('ID попытки',attempt),field('Код из 64 символов',code)]);
   }
   function home(section) {
     if (direct) {

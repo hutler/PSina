@@ -79,7 +79,12 @@ BEGIN
     binding:=jsonb_build_array(inst,device.client_id,device.generation,proj);
     IF op='session' THEN
         limit_at:=least(device.deadline,psina.extension_member_until(inst,actor));
-        result:=jsonb_build_object('name',device.display_name);
+        result:=jsonb_build_object('name',device.display_name,
+          'linked',EXISTS(SELECT FROM psina.links l WHERE l.installation_id=inst
+            AND l.principal_id=actor AND l.local_id=actor AND l.status='active'),
+          'attempt',(SELECT b.id FROM psina.adapter_links b WHERE b.installation_id=inst
+            AND b.principal_id=actor AND b.epoch=device.epoch AND b.expires_at>clock_timestamp()
+            AND b.status IN ('pending','proven','consented')));
         binding:=binding||jsonb_build_array(actor,device.epoch);
     ELSE
         SELECT * INTO first_basis FROM psina.file_basis(inst,proj,coalesce(sender,actor),

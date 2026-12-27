@@ -1,4 +1,4 @@
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createServer} from 'node:https';
 import {createClient} from '../examples/oidc/client.mjs';
@@ -147,6 +147,27 @@ export async function startFiles({host='127.0.0.1',origin,issuer,cert,key,ca,cli
       requireThat(req.headers.origin===origin && req.headers['x-csrf']===csrf,'csrf');
       const idem=req.headers['idempotency-key'];
       validate(uuid(idem));
+      if(post && path==='/link/prove'){
+        const attempt=await input(req);
+        validate(uuid(attempt.id) && Object.keys(attempt).length===2 &&
+          typeof attempt.challenge==='string' && /^[a-f0-9]{64}$/.test(attempt.challenge));
+        const digest=createHash('sha256').update(attempt.challenge).digest('hex');
+        if(session.proof?.key===idem){
+          requireThat(session.proof.id===attempt.id && session.proof.digest===digest,'conflict');
+          requireThat((await check('session')).attempt===attempt.id);
+        }else{
+          await authority.prove({actor,accessToken,id:attempt.id,challenge:attempt.challenge});
+          session.proof={key:idem,id:attempt.id,digest};
+        }
+        return json({id:attempt.id});
+      }
+      if(post && path==='/link/activate'){
+        const attempt=await input(req);
+        validate(uuid(attempt.id) && Object.keys(attempt).length===1);
+        await authority.activate({actor,accessToken,id:attempt.id,receiptId:idem});
+        delete session.proof;
+        return json({linked:true});
+      }
       if(post && path==='/logout'){
         sessions.delete(sid);
         await rp.revoke(accessToken).catch(()=>{});
