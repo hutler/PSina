@@ -306,12 +306,14 @@
   }
   function tile(card) {
     const node = el('article', null, 'card');
+    const files = card.product === 'studio.files';
     node.dataset.installation = card.id;
     node.dataset.template = card.template;
     const label = card.name.endsWith(' · ' + card.id) ? card.name.slice(0, -card.id.length - 3) : card.name;
     node.append(box('row', glyph(card.product), box('', el('h3', label), el('small', card.id))),
-      el('p', card.description));
-    if (card.template === 'list') {
+      el('p', files ? 'Загрузка файлов и временный доступ для коллег по проекту.' : card.description));
+    // The files origin alone may determine the inbox, counts and names.
+    if (!files && card.template === 'list') {
       const list = el('ul');
       list.append(el('li', 'Нет записей для показа'));
       node.append(list);
@@ -320,7 +322,7 @@
     const active = card.state === 'active';
     footer.append(el('span', active ? 'Доступен' : 'Нет связи', 'badge' + (active ? '' : ' pending')));
     if (active && card.can_open === true) {
-      const open = button('Открыть', trigger => openCard(card, trigger), null, 'tertiary');
+      const open = button(files ? 'К файлам' : 'Открыть', trigger => openCard(card, trigger), null, 'tertiary');
       open.dataset.action = 'open';
       open.setAttribute('aria-label', 'Открыть ' + label + ' · ' + card.id);
       open.append(icon(card.template === 'action' ? 'external' : 'arrow'));

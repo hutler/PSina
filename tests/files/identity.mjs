@@ -1,9 +1,13 @@
 // Isolated PSina, real OIDC authorization and mTLS decisions. The port
 // used for operator confirmation is released before starting the product.
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { createClient } from '../../examples/oidc/client.mjs';
 import { createAuthority } from '../../files/authority.mjs';
 import { access } from '../../scripts/access-lab.mjs';
@@ -12,13 +16,45 @@ import { api } from '../../scripts/api-lab.mjs';
 import { enroll } from '../../scripts/external-setup.mjs';
 import { peer } from '../../scripts/mtls.mjs';
 import { publisher } from '../extensions/signature.mjs';
-import { withProbe } from '../extensions/trust.mjs';
 
 const project='tide', installation='files-a', product='studio.files', host='127.0.0.2';
 const key=()=>({idempotency_key:randomUUID()});
 const targets=[
   ['project','file.upload'], ['file','file.read'], ['file','share.create'], ['share','share.revoke']
 ].map(([object_type,operation])=>({object_type,object_id:project,operation,local_role:operation}));
+
+async function prepare(lab){
+  const save=data=>{
+    const file=join(lab.db.root,randomUUID());
+    writeFileSync(file,data,{flag:'wx',mode:0o600});
+    return file;
+  };
+  const pem=name=>join(lab.db.root,'tls',name+'.pem');
+  const probe_secret_file=save(randomBytes(32));
+  const config=save(JSON.stringify({installation,studio:'tide',revision:1,origin:'https://'+host+':0',ip:host,
+    tls_cert_file:pem('cert'),tls_key_file:pem('key'),adapter_cert_file:pem('a-cert'),probe_secret_file}));
+  const script=fileURLToPath(new URL('../../files/probe.mjs',import.meta.url));
+  const child=spawn(process.execPath,[script,config],{windowsHide:true,timeout:45000,stdio:['ignore','pipe','ignore']});
+  const done=once(child,'close');
+  try{
+    const lines=createInterface({input:child.stdout});
+    const {value}=await lines[Symbol.asyncIterator]().next();
+    assert.ok(value,'Ownership listener did not start');
+    const target=JSON.parse(value);
+    assert.equal(target.installation,installation);
+    assert.equal(target.product,product);
+    assert.equal(target.adapter_fingerprint,peer(lab,'a').fingerprint);
+    assert.equal(target.origin,'https://'+host+':'+new URL(target.origin).port);
+    const file=save(JSON.stringify({...target,ca_file:lab.caFile,probe_secret_file}));
+    const pair=lab.command('extension-prepare',file);
+    assert.equal((await done)[0],0,'Ownership listener did not complete');
+    return {origin:target.origin,pair};
+  }finally{
+    if(child.exitCode===null && child.signalCode===null)child.kill();
+    await done;
+    unlinkSync(probe_secret_file);
+  }
+}
 
 async function setup(lab){
   const lead=await enroll(lab,null,'lead'), people={lead};
@@ -44,10 +80,7 @@ async function setup(lab){
   const tls=file=>readFileSync(join(lab.db.root,'tls',file+'.pem'));
   const authorityConfig={origin:lab.adapterBase,installation,project,cert:tls('a-cert'),key:tls('a-key'),ca:lab.ca};
   const authority=createAuthority(authorityConfig);
-  const probeOptions={installation,product,ip:host,adapter_fingerprint:peer(lab,'a').fingerprint};
-  const {origin,pair}=await withProbe(lab,probeOptions,async probe=>({
-    origin:probe.origin,pair:await probe.prepare()
-  }));
+  const {origin,pair}=await prepare(lab);
   const options={host,origin,cert:tls('cert'),key:tls('key'),ca:lab.ca,issuer:lab.base,
     clientId:pair.client_id,clientSecret:pair.client_secret,installation,project,authority};
   const permissions=targets.map(t=>t.operation);
