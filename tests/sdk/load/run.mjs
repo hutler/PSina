@@ -102,6 +102,45 @@ async function observe(db){
      ORDER BY sequence DESC LIMIT 1) AS delivery`);
   return {at:Date.now(),...row};
 }
+// No SQL text, arguments, PIDs or identifiers are exported. Measure the same
+// queues in both profiles, skipping a tick if the observer is still busy.
+async function contention(db){
+  const {rows:[row]}=await db.admin.query(`WITH active AS MATERIALIZED (
+    SELECT pid,wait_event_type='Lock' AS locked,
+      CASE WHEN query LIKE 'SELECT psina.files_rpc(%' THEN 'files'
+           WHEN query LIKE 'SELECT psina.adapter_rpc(%' THEN 'adapter' ELSE 'other' END AS rpc,
+      extract(epoch FROM clock_timestamp()-query_start)*1000 AS ms
+    FROM pg_stat_activity WHERE datname=current_database() AND usename='psina_app' AND state='active'
+  ) SELECT count(*)::int AS active,
+    count(*) FILTER(WHERE locked)::int AS locked,
+    count(*) FILTER(WHERE rpc='files')::int AS files,
+    count(*) FILTER(WHERE rpc='adapter')::int AS adapter,
+    coalesce(max(ms) FILTER(WHERE rpc='adapter'),0)::int AS adapterMs,
+    coalesce(max(ms) FILTER(WHERE rpc='files'),0)::int AS filesMs,
+    count(*) FILTER(WHERE locked AND EXISTS(
+      SELECT FROM active blocker WHERE blocker.rpc='adapter' AND blocker.pid=ANY(pg_blocking_pids(a.pid))
+    ))::int AS blockedByAdapter FROM active a`);
+  return {at:Date.now(),...row};
+}
+
+// Probe the real function outside the timed window, in a read-only transaction.
+// Five custom plans may be followed by a generic plan in a long-lived session.
+async function probePlan(db,out){
+  const samples=[];
+  await db.admin.query("BEGIN READ ONLY; SET LOCAL track_functions='all'");
+  try{
+    for(let i=0;i<7;i++){
+      const before=performance.now();
+      const {rows:[{assignments}]}=await db.admin.query(
+        "SELECT jsonb_array_length(psina.adapter_plan('files-a')->'assignments') AS assignments");
+      const ms=Math.ceil(performance.now()-before);
+      const {rows:[{calls}]}=await db.admin.query(`SELECT coalesce(sum(calls),0)::int AS calls
+        FROM pg_stat_xact_user_functions WHERE schemaname='psina' AND funcname='grant_live'`);
+      samples.push({assignments,ms,grantChecks:calls-(samples.at(-1)?.calls??0),calls});
+    }
+    save(join(out,'plan.json'),samples);
+  }finally{await db.admin.query('ROLLBACK');}
+}
 async function measure(name,lab,files){
   const out=join(root,name);
   mkdirSync(out);
@@ -117,6 +156,12 @@ async function measure(name,lab,files){
   const queues=[await observe(db)];
   const activity=combined && await prepareActivity();
   let started=false,transferResult,telemetry=Promise.resolve(),telemetryError=false;
+  const waits=[];
+  let reading;
+  const sampler=setInterval(()=>{
+    if(!reading)reading=contention(db).then(row=>waits.push(row))
+      .catch(()=>{telemetryError=true;}).finally(()=>{reading=undefined;});
+  },100);
   const monitor=setInterval(()=>{
     telemetry=telemetry.then(async()=>queues.push(await observe(db))).catch(()=>{telemetryError=true;});
   },2000);
@@ -129,6 +174,9 @@ async function measure(name,lab,files){
       }
     });
   }finally{
+    clearInterval(sampler);
+    await reading;
+    save(join(out,'waits.json'),waits);
     if(combined){
       if(!started)activity.abort();
       await Promise.all([activity.done,transferResult]);
@@ -138,6 +186,7 @@ async function measure(name,lab,files){
     queues.push(await observe(db));
     save(join(out,'queues.json'),queues);
   }
+  if(combined)await probePlan(db,out);
   const stats=evaluate(out,runId,hash);
   const end=queues.at(-1),logins=end.logins-queues[0].logins;
   const logs=lab.logs()+(files?files.logs():'');
