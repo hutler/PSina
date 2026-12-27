@@ -308,11 +308,11 @@ export function withExtension(ctx, installation, name, test) {
   return withProbe(ctx.lab, params, async probe => test(await connect(ctx, probe, installation, channel)));
 }
 
-async function verifyLogout(ctx, site, token, state = 'paused') {
+async function verifyLogout(ctx, site, token, state = 'paused', version = 4) {
   await assert.rejects(site.rp.userinfo(token));
   for (let i = 0; i < 120; i++) {
-    if (site.probe.state.logouts.length && !(await site.status(state, 4)).waiting) {
-      const result = await site.rp.verifyLogout(site.probe.state.logouts[0]);
+    if (site.probe.state.logouts.length && !(await site.status(state, version)).waiting) {
+      const result = await site.rp.verifyLogout(site.probe.state.logouts.at(-1));
       assert.equal(result.sub, ctx.artist.id);
       return;
     }
@@ -433,7 +433,20 @@ async function exercise(ctx, a, b) {
   stage = 'rotation';
   await a.rotate(peer(lab, 'c'));
   await unrelated();
-  await a.transition('disabled', 4);
+  stage = 'reactivation';
+  await a.transition('verified', 4);
+  await a.denied(artist);
+  await a.transition('active', 5);
+  const renewed = await a.login();
+  const resumed = await a.sync();
+  assert.equal(resumed.assignments.length, 0);
+  assert.equal((await first.check(resumed)).allowed, false);
+  assert.equal((await first.check(resumed, { access_token: renewed })).allowed, false);
+  await noLiveRights(ctx, a);
+  await a.transition('paused', 6);
+  await a.sync();
+  await verifyLogout(ctx, a, renewed, 'paused', 7);
+  await a.transition('disabled', 7);
   await a.denied(artist);
   await unrelated();
 
@@ -476,7 +489,8 @@ async function exercise(ctx, a, b) {
   assert.equal(withdrawn.rows[0].state, 'paused');
   assert.equal(Number(withdrawn.rows[0].generation), 5);
   return { withdrawalMs, auditRows: rows.length, isolatedClients: true, revoked: true, rotation: true,
-    loginOnly: true, staleAckRejected: true, narrowed: true, expiredDenied: true, publisherWithdrawn: true };
+    loginOnly: true, staleAckRejected: true, reactivatedWithoutGrants: true, narrowed: true,
+    expiredDenied: true, publisherWithdrawn: true };
 }
 
 // Carry a real pending owner bootstrap over 037. A complete four-product fixture
