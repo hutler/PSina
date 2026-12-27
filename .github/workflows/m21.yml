@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -34,6 +34,7 @@ jobs:
           tar -xzf element.tar.gz --strip-components=1 -C element
           test -s element/index.html
           echo "ELEMENT_DIR=$RUNNER_TEMP/element" >> "$GITHUB_ENV"
+      - run: python tests/messenger/packages.py
       - name: T211 isolate Linux service on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -49,7 +50,7 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          Get-Content tests/messenger/setup.sh -Raw | wsl.exe -d pilot -u root -- bash -c 'tr -d "\r" >/tmp/install; bash /tmp/install'
+          wsl.exe -d pilot -u root --exec bash /mnt/c/m21packages/setup.sh
       - name: T211 isolate Linux service on Ubuntu
         if: runner.os == 'Linux'
         run: bash tests/messenger/setup.sh
