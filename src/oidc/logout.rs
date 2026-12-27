@@ -50,8 +50,10 @@ async fn send_one(op: &Issuer, db: &mut Client) -> Outcome<bool> {
         UPDATE psina.logout_queue q SET attempts=attempts+1,
             next_at=clock_timestamp()+make_interval(secs=>least(300,4*(1<<least(attempts,7))))
         FROM due WHERE q.sid=due.sid RETURNING q.sid,q.jti
-    ) SELECT g.sid::text,q.jti::text,g.principal_id,g.client_id,c.logout_uri
-        FROM claimed q JOIN psina.oidc_grants g USING(sid) JOIN psina.oidc_clients c USING(client_id)",&[]).await?;
+    ) SELECT g.sid::text,q.jti::text,g.principal_id,g.client_id,c.logout_uri,
+        t.origin,t.ip,t.tls_fingerprint,t.ca_pem
+        FROM claimed q JOIN psina.oidc_grants g USING(sid) JOIN psina.oidc_clients c USING(client_id)
+        LEFT JOIN psina.extension_trust t ON t.client_id=g.client_id",&[]).await?;
     let Some(row) = row else {
         tx.commit().await?;
         return Ok(false);
@@ -64,8 +66,25 @@ async fn send_one(op: &Issuer, db: &mut Client) -> Outcome<bool> {
     let (_, jwt) = keys::sign(&tx, &op.dir, claims, "logout+jwt").await?;
     tx.commit().await?;
     let endpoint: &str = row.get(4);
-    let response = op
-        .http
+    // A pin or trust failure leaves this delivery pending. Only legacy
+    // clients without an extension registration use the issuer's client.
+    let pinned;
+    let http = if let Some(origin) = row.get::<_, Option<&str>>(5) {
+        let Ok(client) = crate::extension_trust::pinned_client(
+            origin,
+            endpoint,
+            row.get(6),
+            row.get(7),
+            row.get(8),
+        ) else {
+            return Ok(true);
+        };
+        pinned = client;
+        &pinned
+    } else {
+        &op.http
+    };
+    let response = http
         .post(endpoint)
         .form(&[("logout_token", jwt)])
         .send()

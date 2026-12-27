@@ -96,8 +96,13 @@ export async function loadImage(db,c,image){
     const objects=await structure(db);
     need(same(objects,image.objects),'schema_shape_mismatch');
     const fresh=await tableData(db,objects);
+    const seeded=new Set(['login_rules']);
+    if(Object.hasOwn(fresh,'service_types')){
+      need((await db.query('SELECT psina.registry_pristine() AS clean')).rows[0].clean,'nonempty_target');
+      for(const name of ['service_types','service_revisions','service_operations'])seeded.add(name);
+    }
     for(const obj of objects){
-      if(obj.kind==='r' && obj.name!=='login_rules')need(fresh[obj.name]==='[]','nonempty_target');
+      if(obj.kind==='r' && !seeded.has(obj.name))need(fresh[obj.name]==='[]','nonempty_target');
     }
     const names=objects.filter(o=>o.kind==='r').map(o=>'psina."'+o.name+'"').join(',');
     // Do not fire business actions while replaying historical data. Restore

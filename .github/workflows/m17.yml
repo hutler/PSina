@@ -66,6 +66,7 @@ jobs:
             target/debug/deps
             target/debug/.fingerprint
       - name: T172 validate manifests and the closed capability vocabulary
+        id: build
         run: |
           cargo test --locked --bin psina extensions:: --quiet
           cargo build --locked --quiet --bin psina --example lab-cert
@@ -77,7 +78,13 @@ jobs:
             target/debug/build
             target/debug/deps
             target/debug/.fingerprint
+      - name: T173 compare clean install, 037 upgrade, abort and replay
+        run: node tests/extensions/migrate.mjs
+      - name: T174 verify pinned publishers, signed bytes and unchanged registration
+        if: always() && steps.build.outcome == 'success'
+        run: node --input-type=module -e "import {testSignatures} from './tests/extensions/signature.mjs'; await testSignatures()"
       - name: Check formatting and lint
+        if: always()
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --bin psina -- -D warnings

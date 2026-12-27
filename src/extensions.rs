@@ -53,6 +53,147 @@ pub fn manifest(bytes: &[u8]) -> Result<Value, &'static str> {
     Ok(v)
 }
 
+use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
+use ring::signature::{ED25519, UnparsedPublicKey};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{ffi::OsString, path::Path};
+use tokio_postgres::{Config, Transaction};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Signed {
+    publisher_id: String,
+    public_key: String,
+    manifest: String,
+    signature: String,
+}
+
+const BAD: &str = "invalid_extension_command";
+const DENIED: &str = "extension_trust_denied";
+
+async fn stage(tx: &Transaction<'_>, file: &Path) -> Result<Value, &'static str> {
+    let input = crate::config::local_file(file, false)?;
+    let signed: Signed = serde_json::from_slice(&input).map_err(|_| BAD)?;
+    let pin = tx
+        .query_opt(
+            "SELECT public_key FROM psina.extension_publishers
+        WHERE publisher_id=$1 AND enabled FOR SHARE",
+            &[&signed.publisher_id],
+        )
+        .await
+        .map_err(|_| DENIED)?
+        .ok_or(DENIED)?;
+    let key: &str = pin.get(0);
+    if key != signed.public_key {
+        return Err(DENIED);
+    }
+    let public = HEXLOWER.decode(key.as_bytes()).map_err(|_| DENIED)?;
+    let bytes = BASE64URL_NOPAD
+        .decode(signed.manifest.as_bytes())
+        .map_err(|_| BAD)?;
+    let signature = BASE64URL_NOPAD
+        .decode(signed.signature.as_bytes())
+        .map_err(|_| BAD)?;
+    let v = manifest(&bytes)?;
+    UnparsedPublicKey::new(&ED25519, public)
+        .verify(&bytes, &signature)
+        .map_err(|_| DENIED)?;
+    let digest = HEXLOWER.encode(&Sha256::digest(&bytes));
+    let product = v["service_type"].as_str().ok_or(BAD)?;
+    let revision = v["revision"].as_i64().ok_or(BAD)?;
+    let inserted = tx
+        .execute(
+            "INSERT INTO psina.extension_staged
+        (digest,publisher_id,product,revision,signed_bytes,signature)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (digest) DO NOTHING",
+            &[
+                &digest,
+                &signed.publisher_id,
+                &product,
+                &revision,
+                &bytes,
+                &signature,
+            ],
+        )
+        .await
+        .map_err(|_| DENIED)?;
+    if inserted==0 && tx.query_opt(
+        "SELECT 1 FROM psina.extension_staged WHERE digest=$1 AND publisher_id=$2 AND signature=$3",
+        &[&digest,&signed.publisher_id,&signature]).await.map_err(|_| DENIED)?.is_none() {
+        return Err(DENIED)
+    }
+    Ok(json!({"digest":digest}))
+}
+
+pub async fn console(
+    db: Config,
+    mode: &std::ffi::OsStr,
+    params: &[OsString],
+) -> Result<Value, &'static str> {
+    let mut conn = crate::database::open(&db)
+        .await
+        .map_err(|_| "database_unavailable")?;
+    let tx = conn.transaction().await.map_err(|_| DENIED)?;
+    let (result, action, subject) = match (mode.to_str(), params) {
+        (Some("extension-publisher"), [name, key]) => {
+            let name = name.to_str().ok_or(BAD)?;
+            let key = key.to_str().ok_or(BAD)?;
+            // No update-on-conflict. A signature cannot install or change a trusted key.
+            tx.execute(
+                "INSERT INTO psina.extension_publishers(publisher_id,public_key) VALUES($1,$2)",
+                &[&name, &key],
+            )
+            .await
+            .map_err(|_| DENIED)?;
+            (json!({"publisher_id":name}), "extension.publisher", None)
+        }
+        (Some("extension-stage"), [path]) => {
+            (stage(&tx, Path::new(path)).await?, "extension.stage", None)
+        }
+        (Some("extension-admin"), [id, enable]) => {
+            let id = id.to_str().ok_or(BAD)?;
+            let enabled = match enable.to_str() {
+                Some("enable") => true,
+                Some("disable") => false,
+                _ => return Err(BAD),
+            };
+            let n = tx
+                .execute(
+                    "INSERT INTO psina.extension_admins(principal_id,epoch,enabled)
+                SELECT id,epoch,$2 FROM psina.principals WHERE id=$1 AND kind='human'
+                AND (NOT $2 OR status='active') ON CONFLICT(principal_id)
+                DO UPDATE SET enabled=excluded.enabled,epoch=excluded.epoch",
+                    &[&id, &enabled],
+                )
+                .await
+                .map_err(|_| DENIED)?;
+            if n != 1 {
+                return Err(DENIED);
+            }
+            (
+                json!({"enabled":enabled}),
+                if enabled {
+                    "extension.delegate"
+                } else {
+                    "extension.undelegate"
+                },
+                Some(id),
+            )
+        }
+        _ => return Err(BAD),
+    };
+    tx.execute(
+        "INSERT INTO psina.auth_events(action,target_id) VALUES($1,$2)",
+        &[&action, &subject],
+    )
+    .await
+    .map_err(|_| DENIED)?;
+    tx.commit().await.map_err(|_| "extension_commit_unknown")?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

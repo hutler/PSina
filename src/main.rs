@@ -5,6 +5,7 @@ mod cli;
 mod clock;
 mod config;
 mod database;
+mod extension_trust;
 mod extensions;
 mod external;
 mod oidc;
@@ -40,6 +41,28 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, profile, params @ ..]
+            if matches!(
+                mode.to_str(),
+                Some(
+                    "extension-admin"
+                        | "extension-publisher"
+                        | "extension-stage"
+                        | "extension-prepare"
+                )
+            ) =>
+        {
+            let config: config::Database = config::read(Path::new(profile))?;
+            let db = config.connect_as("psina_migrator")?;
+            let value = match (mode.to_str(), params) {
+                (Some("extension-prepare"), [file]) => {
+                    extension_trust::prepare(db, Path::new(file)).await?
+                }
+                _ => extensions::console(db, mode, params).await?,
+            };
+            println!("{value}");
+            Ok(())
+        }
         [mode, file] if mode == "extension-check" => {
             let bytes = config::local_file(Path::new(file), false)?;
             let manifest = extensions::manifest(&bytes)?;
