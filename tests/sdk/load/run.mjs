@@ -6,6 +6,7 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {cpus,totalmem,version} from 'node:os';
 import {join} from 'node:path';
 import {withAccounts} from '../../../scripts/account-lab.mjs';
+import {Refusal} from '../../../scripts/operations/operator.mjs';
 import {check,Failure,read,save,sha,profiles} from '../../../scripts/load/common.mjs';
 import {seed,census} from '../../../scripts/load/fixture.mjs';
 import {generate,diagnostic} from '../../../scripts/load/generate.mjs';
@@ -296,7 +297,8 @@ for(const name of durationRun?[series]:['core','combined']){
     else await withFiles(ctx=>measure(name,ctx.lab,ctx),{beforeMigration});
   }catch(error){
     report.failures??={};
-    report.failures[name]={reason:error instanceof Failure?error.message:'load_failed',
+    const setup=error instanceof Refusal && ['test_acl','unsafe_acl','unsafe_path','unsafe_permissions'].includes(error.message);
+    report.failures[name]={reason:error instanceof Failure || setup?error.message:'load_failed',
       code:/^[0-9A-Z_]{4,24}$/.test(error.code??'')?error.code:undefined,
       frames:[...String(error.stack).matchAll(/([a-z-]+\.mjs):(\d+):/g)].slice(0,8).map(m=>m[1]+':'+m[2])};
   }

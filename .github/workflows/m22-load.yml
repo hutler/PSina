@@ -157,6 +157,9 @@ jobs:
       - name: Check both repetitions and record reference failures
         if: always() && !cancelled() && steps.build.outcome == 'success'
         run: node tests/sdk/load/compare.mjs
+      - name: Verify that an incomplete series remains a failure in the diagnostic summary
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        run: node tests/sdk/load/compare-test.mjs
       - name: Check two overlapping readers and a waiting revocation
         if: always() && !cancelled() && steps.build.outcome == 'success'
         run: node tests/sdk/load/locks.mjs | tee "$RUNNER_TEMP/locks.json"

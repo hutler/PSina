@@ -23,6 +23,16 @@ for(const [folder,planner,position] of [
   assert.deepEqual(report.profile,diagnostic);
   for(const name of ['core','combined']){
     const r=report[name];
+    if(!r){
+      // The runner can fail before creating a single timing sample. Preserve
+      // that refusal and all the other rows, never turn it into zero errors.
+      const reason=report.failures?.[name]?.reason;
+      assert.equal(report.thresholdsMet,false);
+      assert.equal(typeof reason,'string');
+      assert.match(reason,/^[a-z0-9_]{1,64}$/);
+      lines.push(`|${position}|${planner}|${name}|incomplete (${reason})|—|—|—|`);
+      continue;
+    }
     assert.match(r.binarySha256,/^[a-f0-9]{64}$/);
     binary??=r.binarySha256;
     assert.equal(r.binarySha256,binary);
@@ -34,6 +44,6 @@ for(const [folder,planner,position] of [
   }
   if(report.failures || !report.thresholdsMet)failed.push(position);
 }
-lines.push('',`SHA-256 \`${binary}\``,'',`Failed series: ${failed.join(', ')||'none'}`,'');
+lines.push('',binary?`SHA-256 \`${binary}\``:'No completed series','',`Failed series: ${failed.join(', ')||'none'}`,'');
 appendFileSync(GITHUB_STEP_SUMMARY,lines.join('\n'));
 assert.deepEqual(failed,[],'A22 diagnostic violation');
