@@ -20,7 +20,7 @@ const rules = [
 async function transaction(client, fn) {
   await client.query('BEGIN');
   try {
-    await client.query("SET LOCAL search_path=pg_catalog,pg_temp; SET LOCAL TIME ZONE 'UTC'");
+    await client.query('SET LOCAL search_path=pg_catalog,pg_temp');
     const result = await fn();
     await client.query('COMMIT');
     return result;
@@ -197,6 +197,9 @@ const sections = {
   adapter_events: 'installation_id,sequence,generation,event_id,reason,queued_at,deliveries,sent_at,ack_at,receipt,payload',
   adapter_inventories: 'inventory_id,installation_id,sequence,captured_at,report,approved_by,approved_at,target_mode,cohort',
   auth_events: 'id,actor_id,target_id,action,happened_at,reason',
+  audit_log: 'audit_id,request_id,decision_id,studio_id,actor_id,executor_id,project_id,operation,outcome,reason,object_version,recorded_at',
+  receipts: 'idempotency_key,receipt_id,studio_id,actor_id,project_id,operation,body_digest,audit_id,event_id,created_at',
+  outbox: 'event_id,audit_id,queued_at,attempts,lease_id,lease_until,acknowledged_at',
 };
 
 export async function snapshot(client) {
@@ -219,6 +222,13 @@ function validate(data) {
   assert.equal(data.adapter_streams.length, 4);
   assert.equal(data.adapter_inventories.length, 8);
   assert.equal(data.access_decisions.length, 46); // 9 × five versions and one revocation
+  assert.equal(data.receipts.length, 2);
+  for (const [project, lead] of Object.entries(projects)) {
+    const audit = data.audit_log.find(x => x.project_id === project && x.actor_id === lead);
+    assert.equal(audit.outcome, 'applied');
+    const receipt = data.receipts.find(x => x.audit_id === audit.audit_id);
+    assert.ok(data.outbox.some(x => x.event_id === receipt.event_id && x.audit_id === audit.audit_id));
+  }
   for (const { product, installation_id, operation, object_type, object_id } of rules) {
     const stream = data.adapter_streams.find(x => x.installation_id === installation_id);
     assert.equal(stream.mode, 'managed');

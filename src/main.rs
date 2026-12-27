@@ -6,6 +6,7 @@ mod clock;
 mod config;
 mod database;
 mod external;
+mod extensions;
 mod oidc;
 mod password;
 mod proof;
@@ -39,6 +40,12 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, file] if mode == "extension-check" => {
+            let bytes = config::local_file(Path::new(file), false)?;
+            let manifest = extensions::manifest(&bytes)?;
+            println!("{manifest}");
+            Ok(())
+        }
         [mode, root] if mode == "provision-local" => provision::prepare(Path::new(root)).await,
         [mode, name, cert, key, ca] if mode == "check-tls" => server::check_tls(
             name.to_str().ok_or("invalid_name")?,

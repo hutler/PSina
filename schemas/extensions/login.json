@@ -1,0 +1,8 @@
+{
+  "schema_major": 1,
+  "service_type": "studio.chat",
+  "revision": 1,
+  "capabilities": {
+    "login": "oidc"
+  }
+}
