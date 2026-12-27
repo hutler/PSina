@@ -167,6 +167,7 @@ jobs:
       - name: Exercise one PSina session across four real stores
         env:
           PSINA_M22: ${{ inputs.development && inputs.journey && 'native' || '' }}
+          PSINA_RESTORE_CHAT: ${{ inputs.development && inputs.journey && '1' || '' }}
         run: node scripts/test-ecosystem.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.development && inputs.journey

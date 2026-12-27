@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {rehearse} from '../../operations/rehearsal.mjs';
 import {locked} from '../../operations/backup.mjs';
 import {restore} from '../../operations/recovery.mjs';
@@ -16,7 +17,7 @@ const read=file=>JSON.parse(readFileSync(file));
 let stage='preflight';
 const step=name=>{stage=name;};
 
-async function fresh(lab,person){
+export async function fresh(lab,person){
   const client=lab.client(person.login);
   const {status}=await client.post('login',{login:person.login,password:person.password,code:person.codes[0]});
   assert.equal(status,200);
@@ -24,7 +25,7 @@ async function fresh(lab,person){
   return {...person,client};
 }
 
-async function restoreIssuer(lab,{afterBackup,verify}){
+export async function restoreIssuer(lab,{afterBackup,verify}){
   let oldHead,source,changedAt,chain;
   const result=await rehearse(lab,{
     async afterBackup(config){
@@ -111,7 +112,7 @@ async function main(){
   console.log(JSON.stringify(report));
 }
 
-try{await main();}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)try{await main();}
 catch(err){
   const frames=[...String(err.stack).matchAll(/([\w-]+\.mjs):(\d+):/g)].slice(0,6).map(x=>x[1]+':'+x[2]);
   const reason=/^[a-z_]{2,45}$/.test(err.message)?err.message:undefined;

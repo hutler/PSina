@@ -219,11 +219,39 @@ async function lineage(ctx,server,store) {
         await taskSite.exclude();
         return Math.ceil(performance.now()-before);
       }
+      const external=[];
+      async function deniedProducts(){
+        if(process.env.PSINA_M22==='native')assert.equal(external.length,4);
+        for(const [site,login] of external)assert.equal(await site.check(login.accessToken),false);
+        const matrix=await access(ctx.owner,'matrix',{project,subject:artists.a.id});
+        assert.equal(matrix.rights.length,0);
+        await reject('revoked task',taskRead());
+        await reject('revoked revision',read(),null);
+        await reject('revoked package',session.run('package',{...location,offset:0}));
+        await reject('revoked summary',summary.run('summary'));
+        for(const [site,identity] of clients) {
+          assert.equal(await site.check(identity.accessToken),false);
+          assert.equal(site.client.state().assignments.length,0);
+        }
+      }
+      async function resync(){
+        for(const [site] of clients){
+          const previous=site.client.state();
+          site.stopAdapter();
+          const next=await site.startAdapter();
+          assert.ok(!next.pendingAck && !next.reconcile && !next.assignments.length &&
+            next.generation>previous.generation && next.sequence>previous.sequence);
+        }
+        for(const [site,login] of [...clients,...external])
+          await assert.rejects(site.rp.userinfo(login.accessToken));
+        await deniedProducts();
+        return {resynchronized:clients.length,oldTokensRejected:clients.length+external.length,
+          oldReadsDenied:4,remainingRights:0,retainedStores:true};
+      }
       let syncMs;
       if(process.env.PSINA_M22==='native'){
         const {journey}=await import('../tests/pilot/journey.mjs');
-        const external=[];
-        const run=await journey(ctx,{exclude,async repeat(person){
+        const run=await journey(ctx,{exclude,denied:deniedProducts,resync,async repeat(person){
           for(const [site,original] of clients){
             const login=await site.login(person);
             assert.ok(login.claims.azp===site.clientId && login.claims.iss===ctx.lab.base &&
@@ -244,20 +272,11 @@ async function lineage(ctx,server,store) {
           assert.deepEqual(await newReport.run('summary'),await summary.run('summary'));
         }});
         syncMs=run.syncMs;
-        assert.equal(external.length,4);
-        for(const [site,login] of external)assert.equal(await site.check(login.accessToken),false);
-      }else syncMs=await exclude();
-      assert.ok(syncMs<=10000,'Project withdrawal exceeded 10 seconds');
-      const matrix=await access(ctx.owner,'matrix',{project,subject:artists.a.id});
-      assert.equal(matrix.rights.length,0);
-      await reject('revoked task',taskRead());
-      await reject('revoked revision',read(),null);
-      await reject('revoked package',session.run('package',{...location,offset:0}));
-      await reject('revoked summary',summary.run('summary'));
-      for(const [site,identity] of clients) {
-        assert.equal(await site.check(identity.accessToken),false);
-        assert.equal(site.client.state().assignments.length,0);
+      }else{
+        syncMs=await exclude();
+        await deniedProducts();
       }
+      assert.ok(syncMs<=10000,'Project withdrawal exceeded 10 seconds');
       assert.equal(await fixture.check(),fixture.history);
       sm.checkHistory();
       assert.equal(history(root,sh.limit),sh.before);

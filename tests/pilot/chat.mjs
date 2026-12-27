@@ -132,7 +132,15 @@ async function exercise(ctx,browser,server,proof,artist,test){
       }
       return report;
     }
-    return await test({login,closePortal,deny});
+    async function recheck(){
+      assert.equal(devices.length,2);
+      assert.equal((await exchange(origin+'/_matrix/client/v3/login',lab.ca,'GET')).status,200);
+      for(const {access_token} of devices){
+        const reply=await exchange(origin+who,lab.ca,'GET',{Authorization:'Bearer '+access_token});
+        assert.ok(reply.status===401 && JSON.parse(reply.raw).errcode==='M_UNKNOWN_TOKEN');
+      }
+    }
+    return await test({login,closePortal,deny,recheck});
   }finally{
     try{await gate?.close();}finally{db.close();}
   }

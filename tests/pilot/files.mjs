@@ -110,7 +110,7 @@ async function exercise({lab,writer,artist,product},site,test){
     sessions.push({headers,read});
     return {bytes:result.bytes.length,sha256,verified:true};
   }
-  async function deny(){
+  async function deny(restored=false){
     assert.ok(sessions.length>0);
     // Test the old address and cookies before requesting a fresh snapshot.
     for(const {headers,read} of sessions){
@@ -126,8 +126,10 @@ async function exercise({lab,writer,artist,product},site,test){
     const current=await snapshot();
     assert.ok(current.generation>initial.generation && current.sequence>initial.sequence &&
       !canRead(current,artist) && canRead(current,writer));
-    assert.ok((await rp.userinfo(ownerSession.accessToken)).sub===writer.id);
-    return {sessions:sessions.length,tokens:sessions.length,closed:true,writerPreserved:true,generationChanged:true};
+    if(restored)await assert.rejects(rp.userinfo(ownerSession.accessToken));
+    else assert.ok((await rp.userinfo(ownerSession.accessToken)).sub===writer.id);
+    return {sessions:sessions.length,tokens:sessions.length,closed:true,writerPreserved:true,
+      writerTokenReset:restored,generationChanged:true,generation:current.generation};
   }
   return test({download,deny});
 }

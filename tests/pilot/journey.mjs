@@ -119,28 +119,66 @@ async function exercise(ctx,peers){
         assert.deepEqual(JSON.parse((await read()).raw),article);
         stage='external-chat';
         result.external=await chat.login(second);
-        stage='exclude';
-        if(peers)result.syncMs=await peers.exclude();
-        else await access(owner,'exclude',{project:'tide',subject:artist.id});
-        stage='deny-chat';
-        result.chat=await chat.deny();
-        stage='deny-files';
-        result.withdrawal=await share.deny();
-        stage='deny-wiki';
-        assert.equal((await wiki.sync()).assignments.length,0);
-        assert.notEqual((await read()).status,200);
-        assert.equal((await portal.page(scope)).total,0);
-        await assert.rejects(portal.open(scope,id));
-        stage='north';
-        const north=await lab.db.migrator.query("SELECT count(*)::int AS n FROM psina.memberships WHERE project_id='north' AND principal_id=$1 AND status='active'",[artist.id]);
-        assert.ok(north.rows[0].n>0);
-        result.northPreserved=true;
-        assert.equal((await second.client.post('sessions')).status,200);
-        stage='block';
-        const block=await lab.db.migrator.query("UPDATE psina.principals SET status='blocked',version=version+1 WHERE id=$1 AND status='active'",[artist.id]);
-        assert.equal(block.rowCount,1);
-        for(const actor of [artist,second])assert.equal((await actor.client.post('sessions')).status,403);
-        assert.notEqual((await read()).status,200);
+        async function withdraw(){
+          stage='exclude';
+          if(peers)result.syncMs=await peers.exclude();
+          else await access(owner,'exclude',{project:'tide',subject:artist.id});
+          stage='deny-chat';
+          result.chat=await chat.deny();
+          stage='deny-files';
+          result.withdrawal=await share.deny();
+          stage='deny-wiki';
+          assert.equal((await wiki.sync()).assignments.length,0);
+          assert.notEqual((await read()).status,200);
+          assert.equal((await portal.page(scope)).total,0);
+          await assert.rejects(portal.open(scope,id));
+          stage='north';
+          const north=await lab.db.migrator.query("SELECT count(*)::int AS n FROM psina.memberships WHERE project_id='north' AND principal_id=$1 AND status='active'",[artist.id]);
+          assert.ok(north.rows[0].n>0);
+          result.northPreserved=true;
+          assert.equal((await second.client.post('sessions')).status,200);
+          stage='block';
+          const block=await lab.db.migrator.query("UPDATE psina.principals SET status='blocked',version=version+1 WHERE id=$1 AND status='active'",[artist.id]);
+          assert.equal(block.rowCount,1);
+          for(const actor of [artist,second])assert.equal((await actor.client.post('sessions')).status,403);
+          assert.notEqual((await read()).status,200);
+          if(peers)await peers.denied();
+        }
+        if(peers){
+          stage='checkpoint';
+          const {restoreIssuer,fresh}=await import('../../scripts/m22/restore/rehearsal.mjs');
+          const timings=await restoreIssuer(lab,{
+            async afterBackup(){
+              await withdraw();
+              stage='issuer-restore';
+            },
+            async verify({db}){
+              stage='restored-logins';
+              for(const actor of [artist,second,owner,product])
+                assert.equal((await actor.client.post('sessions')).status,403);
+              assert.equal((await lab.client().post('login',{login:artist.login,
+                password:artist.password,code:artist.codes[0]})).status,403);
+              const row=await db.admin.query("SELECT status FROM psina.principals WHERE id=$1",[artist.id]);
+              assert.equal(row.rows[0].status,'blocked');
+              owner.client=(await fresh(lab,owner)).client;
+              stage='restored-products';
+              result.products=await peers.resync();
+              stage='restored-files';
+              const denied=await share.deny(true);
+              assert.ok(denied.writerTokenReset && denied.generation>result.withdrawal.generation);
+              stage='restored-wiki';
+              assert.equal((await wiki.sync()).assignments.length,0);
+              assert.notEqual((await read()).status,200);
+              assert.equal((await portal.page(scope)).total,0);
+              await assert.rejects(portal.open(scope,id));
+              stage='restored-chat';
+              await chat.recheck();
+            }
+          });
+          result.restore={...timings,scope:'issuer_with_retained_product_stores',
+            blockedLoginDenied:true,oldJumpDenied:true,oldFileDenied:true,oldDevicesDenied:true,
+            independentCustodian:false,fullStudioRtoMeasured:false};
+        }else await withdraw();
         assert.equal(hash(lab.service),result.binary);
         return {...result,blocked:true,oldJumpDenied:true,coreUnchanged:true};
       });
