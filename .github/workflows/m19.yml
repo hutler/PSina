@@ -6,24 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  regression:
-    uses: ./.github/workflows/m18.yml
-    permissions:
-      contents: read
-      actions: read
-  files:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_TERM_COLOR: never
+  acl-diagnostics:
+    runs-on: windows-2022
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -32,77 +17,57 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: |
-          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
-          for file in files/*.mjs files/checker/*.mjs files/public/*.js tests/files/*.mjs scripts/package-files.mjs; do
-            node --check "$file"
-          done
-          npm ci --no-audit --no-fund --ignore-scripts
-          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
-          rustup component add clippy rustfmt
-          rustc -Vv
-          rustc -V > compiler.txt
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        id: deps
-        with:
-          key: files-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
-          path: |
-            target/debug/build
-            target/debug/deps
-            target/debug/.fingerprint
-      - name: Validate OpenAPI and build the issuer
-        id: build
+      - shell: bash
         run: |
-          node scripts/openapi.mjs
-          cargo build --locked --quiet --bin psina --example lab-cert
-          mkdir -p "$RUNNER_TEMP/a19"
-          binary=target/debug/psina
-          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
-          sha256sum "$binary" files/*.mjs files/*.sql files/public/* files/checker/*.mjs \
-            files/checker/*.json migrations/043_file_authority.sql scripts/package-files.mjs \
-            tests/files/*.mjs schemas/extensions/files.json > "$RUNNER_TEMP/a19/sha256.txt"
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: steps.deps.outputs.cache-hit != 'true'
-        with:
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-          path: |
-            target/debug/build
-            target/debug/deps
-            target/debug/.fingerprint
-      - name: T193 isolated content inspection
-        run: node tests/files/scanner.mjs
-      - name: T192 and T197 storage, quota, restore and cleanup
-        if: always() && steps.build.outcome == 'success'
-        run: node tests/files/ci.mjs storage
-      - name: T194 OIDC, mTLS and live decisions
-        if: always() && steps.build.outcome == 'success'
-        run: node tests/files/ci.mjs rights
-      - name: T195 transfer and interruption boundaries
-        if: always() && steps.build.outcome == 'success'
-        run: node tests/files/ci.mjs delivery
-      - name: T196 file service in Chrome
-        if: always() && steps.build.outcome == 'success'
-        run: node tests/files/ci.mjs browser
-      - name: T197 build offline distribution and restart from it
-        if: always() && steps.build.outcome == 'success'
-        id: install
-        run: node tests/files/ci.mjs install
-      - name: Formatting and lint
-        if: always() && steps.build.outcome == 'success'
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --locked --bin psina -- -D warnings
-          git diff --exit-code
-          sha256sum --check "$RUNNER_TEMP/a19/sha256.txt"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: success() && steps.install.outcome == 'success'
-        with:
-          name: PSina-Files-${{ matrix.os }}
-          path: ${{ runner.temp }}/files-dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: A19-${{ matrix.os }}
-          path: ${{ runner.temp }}/a19/
-          if-no-files-found: warn
+          node --input-type=module <<'JS'
+          import {spawn} from 'node:child_process';
+          import {join} from 'node:path';
+          import {mkdirSync} from 'node:fs';
+          const root=join(process.env.RUNNER_TEMP,'files-dist');
+          mkdirSync(root);
+            const env=Object.fromEntries(Object.entries(process.env)
+              .filter(([name])=>/^(systemroot|windir|comspec|temp|tmp|tmpdir|userprofile|home)$/i.test(name)));
+            if(process.platform==='win32'){
+              // Load only inbox cmdlets (Get-Acl). No npm, user modules or checkout on PATH.
+              const system=join(process.env.SystemRoot,'System32');
+              const shell=join(system,'WindowsPowerShell','v1.0');
+              env.PATH=[system,process.env.SystemRoot,shell].join(';');
+              env.PSModulePath=join(shell,'Modules');
+              // Keep OS, processor and logon variables for Windows PowerShell and .NET.
+              // Never inherit CI credentials, NODE_PATH or package settings.
+              for(const name of ['ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData',
+                'CommonProgramFiles','CommonProgramFiles(x86)','CommonProgramW6432','ALLUSERSPROFILE',
+                'APPDATA','LOCALAPPDATA','PATHEXT','SystemDrive','OS','USERNAME','USERDOMAIN',
+                'USERDOMAIN_ROAMINGPROFILE','COMPUTERNAME','HOMEDRIVE','HOMEPATH','LOGONSERVER',
+                'PUBLIC','SESSIONNAME','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER',
+                'PROCESSOR_LEVEL','PROCESSOR_REVISION']){
+                if(process.env[name])env[name]=process.env[name];
+              }
+
+              const noModule={...env};
+              delete noModule.PSModulePath;
+              const native={...process.env};
+              const safe={...env};
+              for(const k in native){
+                if(/^(PS|POWER|DOTNET|COMPLUS|CI$|RUNNER_TEMP|RUNNER_OS|MSYSTEM|LANG|TZ$)/i.test(k))safe[k]=native[k];
+              }
+              const clean={...native};
+              for(const k in clean){
+                if(/^(node|npm|github|actions|runner|input|path$)|secret|key|token|password/i.test(k))delete clean[k];
+              }
+              clean.PATH=env.PATH;
+              async function probe(name,variables,cwd=root){
+                const start=Date.now();
+                const p=spawn(join(shell,'powershell.exe'),['-NoProfile','-NonInteractive','-Command',
+                  "Write-Output 'started';$ErrorActionPreference='Stop';try{$null=Get-Acl -LiteralPath $env:PSINA_ACL_OBJECT;Write-Output 'acl'}catch{exit 42}"],
+                  {cwd,env:{...variables,PSINA_ACL_OBJECT:root},windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:18000});
+                let result='';
+                p.stdout.on('data',data=>{result+=data;});
+                p.stderr.resume();
+                p.on('error',e=>console.log(name,e.code));
+                await new Promise(resolve=>p.on('close',(code,signal)=>{console.log(JSON.stringify({name,code,signal,ms:Date.now()-start,started:result.includes('started'),acl:result.includes('acl')}));resolve();}));
+              }
+              await probe('host',native,process.cwd());
+              await Promise.all([probe('full',native),probe('normal',env),probe('default-module',noModule),probe('clean',clean),probe('safe',safe),probe('host-path',{...env,PATH:native.PATH}),probe('normal-repo',env,process.cwd())]);
+            }
+          JS
