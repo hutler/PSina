@@ -2,6 +2,9 @@ name: PSina release ecosystem
 on:
   workflow_call:
     inputs:
+      journey:
+        type: boolean
+        default: false
       activity:
         type: boolean
         default: false
@@ -149,8 +152,28 @@ jobs:
           const bin='target/debug/psina'+(process.platform==='win32'?'.exe':'');
           assert.equal(createHash('sha256').update(readFileSync(bin)).digest('hex'),process.env.EXPECTED);
           JS
+      - uses: ./.github/actions/m22-services
+        if: inputs.development && inputs.journey
+      - name: Install the offline SDK for T227
+        if: inputs.development && inputs.journey
+        run: |
+          node scripts/m22/pack.mjs
+          (cd target/m22/stage && npm pack --ignore-scripts --offline --silent --pack-destination ..)
+          tarball="$PWD/target/m22/psina-extensions-1.0.0.tgz"
+          mkdir "$RUNNER_TEMP/integrator"
+          cd "$RUNNER_TEMP/integrator"
+          echo '{"private":true,"type":"module"}' > package.json
+          npm install --ignore-scripts --offline --no-fund --no-audit --cache "$RUNNER_TEMP/empty-cache" "$tarball"
       - name: Exercise one PSina session across four real stores
+        env:
+          PSINA_M22: ${{ inputs.development && inputs.journey && 'native' || '' }}
         run: node scripts/test-ecosystem.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.development && inputs.journey
+        with:
+          name: A22-journey-${{ inputs.os }}
+          path: ${{ runner.temp }}/journey.json
+          if-no-files-found: error
       - name: T204 to T207 exercise the five activity sources
         if: inputs.development && inputs.activity
         run: |

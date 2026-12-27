@@ -214,9 +214,39 @@ async function lineage(ctx,server,store) {
       assert.ok(same(await summary.run('search',{q:sh.northEvent.marker}),{items:[]}));
       denied.push('Shnir other project search');
 
-      const before=performance.now();
-      await taskSite.exclude();
-      const syncMs=Math.ceil(performance.now()-before);
+      async function exclude(){
+        const before=performance.now();
+        await taskSite.exclude();
+        return Math.ceil(performance.now()-before);
+      }
+      let syncMs;
+      if(process.env.PSINA_M22==='native'){
+        const {journey}=await import('../tests/pilot/journey.mjs');
+        const external=[];
+        const run=await journey(ctx,{exclude,async repeat(person){
+          for(const [site,original] of clients){
+            const login=await site.login(person);
+            assert.ok(login.claims.azp===site.clientId && login.claims.iss===ctx.lab.base &&
+              login.claims.sub===artists.a.id && login.claims.sid!==original.claims.sid);
+            external.push([site,login]);
+          }
+          const [[,tasks],[,revisions],[,builds],[,reportsLogin]]=external;
+          const newTasks=await pt.signIn(taskSite,tasks);
+          assert.deepEqual(await newTasks.run('task.get',{task_id:f.task.id}),card);
+          const newReader=await adapter.signIn(sourceSite,revisions);
+          assert.equal((await reader.read(newReader.token,'rev2',target)).prefix_base64,seen.prefix_base64);
+          const newBuild=await build.signIn(buildSite,builds);
+          assert.equal((await newBuild.run('head',{channel:'qa'})).sha256,entry.sha256);
+          const parts=[];
+          for await(const part of newBuild.stream('package',location)) parts.push(part);
+          assert.equal(hash(Buffer.concat(parts)),entry.sha256);
+          const newReport=await errors.signIn(reportSite,reportsLogin);
+          assert.deepEqual(await newReport.run('summary'),await summary.run('summary'));
+        }});
+        syncMs=run.syncMs;
+        assert.equal(external.length,4);
+        for(const [site,login] of external)assert.equal(await site.check(login.accessToken),false);
+      }else syncMs=await exclude();
       assert.ok(syncMs<=10000,'Project withdrawal exceeded 10 seconds');
       const matrix=await access(ctx.owner,'matrix',{project,subject:artists.a.id});
       assert.equal(matrix.rights.length,0);
@@ -265,7 +295,7 @@ const evidence=await withProduct(async ctx=>{
     assert.ok(result?.chain);
     return result;
   } finally {await server.close();}
-});
+},{pilot:process.env.PSINA_M22==='native'});
 assert.equal(fileHash('target/debug/psina'+exe),psinaSha256);
 const report={T165:true,commit:GITHUB_SHA,os:ECOSYSTEM_OS,platform:process.platform,
   candidate:ECOSYSTEM_CANDIDATE,psinaSha256,fixtures,...evidence};

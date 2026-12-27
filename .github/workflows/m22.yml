@@ -2,6 +2,12 @@ name: PSina M22 extensions
 on:
   push:
     branches: ['m22/**']
+    paths-ignore:
+      - '.github/workflows/m22-pilot.yml'
+      - '.github/workflows/m16-products.yml'
+      - '.github/workflows/m22.yml'
+      - 'scripts/test-ecosystem.mjs'
+      - '**.md'
   workflow_dispatch:
 permissions:
   contents: read
