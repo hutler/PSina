@@ -1,0 +1,105 @@
+name: PSina T227 cross-runner custody
+on:
+  push:
+    branches: ['m22/**']
+    paths:
+      - '.github/workflows/m22-custody.yml'
+      - '.github/actions/m22-wire/**'
+      - 'scripts/m22/restore/remote.mjs'
+      - 'scripts/m22/restore/chain.mjs'
+      - 'scripts/m22/restore/witness.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  operator:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    env:
+      CUSTODY_OS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: rustc -V > compiler.txt
+        shell: bash
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Hold both private labs on the operator machine
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --bin psina --example lab-cert
+          node scripts/m22/restore/remote.mjs start
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: T227-wire-${{ github.run_attempt }}-${{ matrix.os }}-request1
+          path: ${{ runner.temp }}/cross-gate/request1.json
+          retention-days: 1
+          if-no-files-found: error
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '1'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: T227-wire-${{ github.run_attempt }}-${{ matrix.os }}-request2
+          path: ${{ runner.temp }}/cross-gate/request2.json
+          retention-days: 1
+          if-no-files-found: error
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '2'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: T227-wire-${{ github.run_attempt }}-${{ matrix.os }}-request3
+          path: ${{ runner.temp }}/cross-gate/request3.json
+          retention-days: 1
+          if-no-files-found: error
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '3'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: T227-custody-${{ matrix.os }}
+          path: ${{ runner.temp }}/cross-gate/proof.json
+          if-no-files-found: error
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    env:
+      CUSTODY_OS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '1'
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '2'
+      - uses: ./.github/actions/m22-wire
+        with:
+          phase: '3'

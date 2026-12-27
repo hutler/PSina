@@ -1,0 +1,42 @@
+name: T227 custody exchange
+description: Receive one bounded request or receipt from a different job in this run.
+inputs:
+  phase:
+    required: true
+    description: '1 for first claim, 2 for second claim, 3 for completion'
+runs:
+  using: composite
+  steps:
+    - name: Wait for the peer in this attempt
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KIND: ${{ github.job == 'witness' && 'request' || 'answer' }}
+        PHASE: ${{ inputs.phase }}
+      run: |
+        [[ "$PHASE" =~ ^[123]$ ]]
+        name="T227-wire-$GITHUB_RUN_ATTEMPT-$CUSTODY_OS-$KIND$PHASE"
+        for ((i=0;i<80;i++)); do
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[].name' | tr -d '\r' | grep -Fxq "$name"; then
+            exit 0
+          fi
+          sleep 8
+        done
+        echo '::error::No receipt or request from the peer'
+        exit 1
+    - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+      with:
+        name: T227-wire-${{ github.run_attempt }}-${{ env.CUSTODY_OS }}-${{ github.job == 'witness' && 'request' || 'answer' }}${{ inputs.phase }}
+        path: ${{ runner.temp }}/inbox${{ inputs.phase }}
+    - name: Validate, sign or continue the transfer
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+      run: node scripts/m22/restore/remote.mjs receive "$PHASE"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: github.job == 'witness'
+      with:
+        name: T227-wire-${{ github.run_attempt }}-${{ env.CUSTODY_OS }}-answer${{ inputs.phase }}
+        path: ${{ runner.temp }}/cross-gate/answer${{ inputs.phase }}.json
+        retention-days: 1
+        if-no-files-found: error
