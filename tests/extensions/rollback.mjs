@@ -151,8 +151,15 @@ async function reconcile(db,before,journal){
     for(let i=Number(current);i<=previous.generation;i++)await query("psina.queue_adapter($1,'recovery')",inst);
     if(inst==='lode-a'){
       const event=before.adapter_events.find(e=>e.installation_id===inst && e.sent_at && !e.ack_at && e.payload?.pending?.length);
-      const stale=await ack({...event,pending:event.payload.pending});
-      assert.ok(!stale?.ok);
+      // 023 rejects the stale ACK with NULL internally. The 022 RPC boundary
+      // translates that result to an exception, aborting this subtransaction.
+      stage='reject_stale_ack';
+      await db.query('SAVEPOINT stale_ack');
+      await assert.rejects(ack({...event,pending:event.payload.pending}),
+        {code:'P0001',message:'adapter request denied'});
+      await db.query('ROLLBACK TO SAVEPOINT stale_ack');
+      await db.query('RELEASE SAVEPOINT stale_ack');
+      stage='reconcile';
     }
     let confirmed=0;
     for(let i=0;i<5;i++){
