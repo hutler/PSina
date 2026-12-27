@@ -49,15 +49,28 @@ function summarize(rows){
 // Compare the previous 32 scheduled arrivals (640 ms) to the 32-slot cap.
 function pressure(samples,waits,start){
   const decisions=samples.filter(s=>s.kind==='decision').sort((a,b)=>a.index-b.index);
-  const group=()=>({count:0,atLeast32:0,atLeast30:0,priorWrite:0,priorWriterLock:0,
+  const group=()=>({count:0,atLeast32:0,atLeast30:0,priorWrite:0,priorWriterLock:0,overlapPoolWait:0,
     priorBlocked:0,priorObserved:0,inFlight:[],ms:[]});
   const groups={ok:group(),noResponse:group(),otherFailure:group()};
+  // blockedbyadapter includes all RPCs. Require exactly four locked
+  // backends, all four in the tagged adapter pool. This is a sampled
+  // coincidence, not a per-request wait graph or a PostgreSQL SQLSTATE.
+  const pool=waits.filter(w=>w.adapter===4 && w.tagged===4 && w.waitingadapter===4 &&
+    w.locked===4 && w.blockedbyadapter===4);
+  const forbidden=[];
+  let first=0;
   let ends=[],cursor=0;
   for(const [index,s] of decisions.entries()){
     const t=s.atMs;
     valid(!index || t>=decisions[index-1].atMs,'samples');
     ends=ends.filter(end=>end>t);
     const g=s.ok?groups.ok:s.status===0?groups.noResponse:groups.otherFailure;
+    while(first<pool.length && pool[first].at-start<t)first++;
+    let end=first;
+    while(end<pool.length && pool[end].at-start<t+s.latencyMs)end++;
+    if(end>first)g.overlapPoolWait++;
+    if(s.status===403)forbidden.push({index:s.index,startMs:round(t),endMs:round(t+s.latencyMs),
+      poolWaitTicks:end-first});
     g.count++;
     g.inFlight.push(ends.length);
     g.ms.push(s.latencyMs);
@@ -86,7 +99,7 @@ function pressure(samples,waits,start){
     delete g.inFlight;
     delete g.ms;
   }
-  return groups;
+  return {...groups,poolWaitTicks:pool.length,forbidden};
 }
 
 export function verify(data,expected){
@@ -146,7 +159,8 @@ export function verify(data,expected){
     core.queue.pending===0 && core.queue.logout===0 && finite(core.queue.delivery) && core.queue.delivery<=60000,'safety');
   for(const w of waits){
     valid([w.walwait,w.walwriteio,w.walsyncio,w.wallock,w.walwritelock,w.adapterwalwrite,w.io,w.waitingadapter,w.active,w.locked,
-      w.blockedbyadapter,w.adapter].every(integer) && w.walwriteio+w.walsyncio+w.wallock<=w.walwait &&
+      w.blockedbyadapter,w.adapter,w.tagged].every(integer) && w.tagged<=w.adapter && w.adapter<=w.active &&
+      w.walwriteio+w.walsyncio+w.wallock<=w.walwait &&
       w.adapterwalwrite<=w.walwriteio && w.adapterwalwrite<=w.io && w.walwritelock<=w.wallock &&
       w.walwait<=w.active && w.waitingadapter<=w.adapter && w.waitingadapter<=w.locked &&
       w.blockedbyadapter<=w.locked && w.locked<=w.active && Number.isInteger(w.adapterms),'waits');

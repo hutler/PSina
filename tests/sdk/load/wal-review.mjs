@@ -69,13 +69,15 @@ try{
       reject('control',{wal:{...wal,commands:[]}});
       reject('coverage',{waits:waits.filter(w=>Math.abs(w.at-wal.origin-175000)>6000)});
       reject('waits',{waits:[{...waits[0],walwriteio:waits[0].active+1},...waits.slice(1)]});
+      reject('waits',{waits:[{...waits[0],tagged:waits[0].adapter+1},...waits.slice(1)]});
       reject('disk',{disk:[{...disk[0],writeMs:-1},...disk.slice(1)]});
       reject('counters',{wal:{...wal,rows:[{...wal.rows[0],walBytes:wal.rows[1].walBytes+1},...wal.rows.slice(1)]}});
       assert.deepEqual(verify(data,expected).summary,summary);
     }
     writeFileSync(join(out,name+'.ndjson'),bins.map(b=>JSON.stringify(b)).join('\n')+'\n',{flag:'wx'});
     result.series.push(summary);
-    console.log(JSON.stringify({name,errors:summary.all.errors,checkpointCount:summary.completed,gaps:summary.gaps}));
+    console.log(JSON.stringify({name,errors:summary.all.errors,checkpointCount:summary.completed,gaps:summary.gaps,
+      poolWaitTicks:summary.pressure.poolWaitTicks,decision403:summary.pressure.forbidden}));
   }
   assert.ok(result.series.some(s=>s.os==='windows-2022' && s.all.writeTicks>0),
     'No direct Windows IO:WalWrite observations, attribution inconclusive');
