@@ -58,6 +58,9 @@ async function run(profile,task){
     const shell=join(system,'WindowsPowerShell','v1.0');
     env.PATH=[system,process.env.SystemRoot,shell].join(';');
     env.PSModulePath=join(shell,'Modules');
+    // Retain the host's analysis cache location. Rediscovery on a cold runner
+    // can block powershell.exe before the first command, including Get-Acl.
+    if(process.env.PSModuleAnalysisCachePath)env.PSModuleAnalysisCachePath=process.env.PSModuleAnalysisCachePath;
     // Keep OS, processor and logon variables for Windows PowerShell and .NET.
     // Never inherit CI credentials, NODE_PATH or package settings.
     for(const name of ['ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData',
@@ -72,18 +75,6 @@ async function run(profile,task){
     const probe=spawnSync(process.execPath,['--no-global-search-paths','--input-type=module','-e',
       "import {privatePath} from './scripts/operations/operator.mjs';privatePath(process.argv[1])",profile],
       {cwd:root,env,windowsHide:true,stdio:'ignore',timeout:30000});
-    if(probe.status!==0){
-      const acl=spawnSync(join(shell,'powershell.exe'),['-NoProfile','-NonInteractive','-Command',`
-        $ErrorActionPreference='Stop'
-        try {
-          $null=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          $null=Get-Acl -LiteralPath $env:PSINA_ACL_OBJECT
-        } catch {exit 42}`],
-        {cwd:root,env:{...env,PSINA_ACL_OBJECT:profile},windowsHide:true,encoding:'utf8',timeout:15000});
-      const codes=['Get-Acl','Module','CLR','registry','denied','initializ','environment','System.'];
-      console.error(JSON.stringify({profile:true,probe:probe.status,acl:acl.status,
-        categories:codes.filter(k=>acl.stderr?.includes(k))}));
-    }
     assert.equal(probe.status,0);
   }
   const child=spawn(process.execPath,['--no-global-search-paths','files/start.mjs',profile,'--supervised'],
