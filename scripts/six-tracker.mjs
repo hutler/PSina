@@ -12,7 +12,10 @@ import {access} from './access-lab.mjs'
 export async function start({lab,db,artists,connect,tls,ctx,owner,product}) {
   const root=process.env.POTASK_ROOT
   const {fixture,exchange,binary}=await import(pathToFileURL(join(root,'tests/psina-fixture.mjs')))
-  const {origin,site,team,server,dataDir}=await fixture({lab,db,connect,tls,host:'127.0.0.5',peerName:'e'})
+  const net=globalThis.sixNetwork
+  const clientOrigin=net?.origins.tasks
+  const {origin:bootstrap,site,team,server,dataDir}=await fixture({lab,db,connect,tls,host:'127.0.0.5',peerName:'e',clientOrigin})
+  const origin=clientOrigin??bootstrap
   const save=(name,data)=>{
     const dest=join(db.root,'potask-'+name)
     writeFileSync(dest,data,{flag:'wx',mode:0o600})
@@ -37,7 +40,7 @@ export async function start({lab,db,artists,connect,tls,ctx,owner,product}) {
     await server.close()
     const config=save('operator.json',JSON.stringify({
       binary,binarySha256:createHash('sha256').update(readFileSync(binary)).digest('hex'),
-      dataDir,origin,psinaRoot:process.cwd(),issuer:lab.base,adapterOrigin:lab.adapterBase,
+      dataDir,origin,...(net?{lanIp:net.ip}:{}),psinaRoot:process.cwd(),issuer:lab.base,adapterOrigin:lab.adapterBase,
       caFile:'tls/ca.pem',certificateFile:'tls/e-cert.pem',keyFile:'tls/e-key.pem',
       clientId:site.clientId,clientSecretFile:save('client.secret',site.clientSecret),
       installation:site.installation,project:site.project,localProject:site.local_project,team:team.object_id,
@@ -49,6 +52,13 @@ export async function start({lab,db,artists,connect,tls,ctx,owner,product}) {
     child.stderr.resume()
     assert(await Promise.race([done.then(()=>false),once(child.stdout,'data').then(([s])=>s.toString().includes(origin)),
       wait(18000,false,{ref:false})]),'POTaskUHA operator startup')
+    if(net){
+      const privateApi=await exchange(origin+'/api/v1/projects',lab.ca,'GET')
+      assert.equal(privateApi.status,403)
+      assert.equal((await exchange(origin+'/psina/start',lab.ca,'POST',{'X-Potask':'1',Origin:lab.base})).status,401)
+      assert.equal((await exchange(origin+'/health',lab.ca,'GET',{Host:'other.studio.test:8445'})).status,403)
+      if(!ctx)return {origin,clientId:site.clientId,close}
+    }
     page=await ctx.newPage()
     page.setDefaultTimeout(20000)
     const button=page.getByRole('button',{name:'Войти через PSina'})

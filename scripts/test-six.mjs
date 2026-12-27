@@ -1,5 +1,5 @@
-// PSina-968: extend the pinned M10 joint fixture in memory. All original
-// assertions run unchanged. Neither the Smelter checkout nor its build is edited.
+// PSina-968 and PSina-lb0: extend the pinned M10 joint fixture in memory.
+// LAN uses the prebuilt seed test and the joint browser instead of a separate local browser.
 import assert from 'node:assert/strict'
 import {registerHooks} from 'node:module'
 import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs'
@@ -9,6 +9,8 @@ import {createHash,X509Certificate} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {platform,release} from 'node:os'
 import {start as kbStart} from './six-sharilla.mjs'
+import {lan,manual,reviseJoint,reviseSite,operator,portal,networkBrowser} from '../lan/network.mjs'
+if(lan)Object.assign(globalThis,{sixNetwork:lan,operator:async(context,...args)=>{labRoot=context.db.root;return operator(context,...args)},portal,networkBrowser})
 const env=process.env
 const root=resolve(import.meta.dirname,'..')
 const sm=resolve(env.SMELTER_ROOT)
@@ -19,7 +21,7 @@ const fileHash=p=>hash(readFileSync(p))
 const scriptHash=p=>hash(readFileSync(p,'utf8').replaceAll('\r\n','\n'))
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true}).trim()
 const exe=process.platform==='win32'?'.exe':''
-const versions={
+const versions=lan?JSON.parse(readFileSync(join(root,'lan/versions.json'))):{
   PSina:'ccb3e6372ab0e0a936139588649ee8385984e5bf',
   POTaskUHA:'b1d9816a308b8e10dc3eb63a05f42bf0bd8a561d',
   adapter:'45b39e5a1a807c52473dcf004ff3ce23a34bb7ac',
@@ -37,11 +39,15 @@ const binaries={PSina:join(root,'target/debug/psina'+exe),POTaskUHA:join(env.POT
   Lode:join(env.LODE_BIN,'loded'+exe),LodeCLI:join(env.LODE_BIN,'lode'+exe),
   Shnir:join(env.SHNIR_ROOT,'target/debug/shnir'+exe)}
 const sha256=Object.fromEntries(Object.entries(binaries).map(([name,path])=>[name,fileHash(path)]))
+if(lan){
+  assert(readFileSync(join(root,'../revisions.txt'),'utf8').includes('potask '+versions.POTaskUHA+'\n'))
+}else{
 assert.equal(git(env.POTASK_ROOT,'rev-parse','HEAD'),versions.POTaskUHA)
 if(exe)assert.equal(sha256.POTaskUHA,'08b31ac3713cd6af310c641df7850fe5c9454c6440353810d9eb1941747a5de1')
 git(env.POTASK_ROOT,'diff','--exit-code',versions.POTaskUHA,'--','scripts/psina-serve.mjs','tests/psina-fixture.mjs','scripts/psina-web.mjs')
+}
 const globalExit=env.SIX_EXIT==="global"
-const result={fixture:git(root,'rev-parse','HEAD'),scenario:globalExit?"global-logout":"outage",started:new Date().toISOString(),os:platform()+' '+release(),node:process.version,versions,sha256,steps:[]}
+const result={fixture:git(root,'rev-parse','HEAD'),scenario:manual?'pilot':globalExit?"global-logout":"outage",...(lan?{server:lan.ip,origins:lan.origins,externalBrowser:env.SIX_CI_NS==='1'&&!manual}:{}),started:new Date().toISOString(),os:platform()+' '+release(),node:process.version,versions,sha256,steps:[]}
 const mark=(step,proof={})=>{
   result.steps.push({step,at:new Date().toISOString(),...proof})
   console.log('SIX',step,JSON.stringify(proof))
@@ -49,7 +55,7 @@ const mark=(step,proof={})=>{
 const preview=async tab=>tab.evaluate(async()=> (await fetch('/preview',{cache:'no-store'})).status)
 let labRoot
 let prompts=0, crossed=false
-async function startTracker(context,ctx,keep) {
+async function startTracker(context,ctx,keep,entry) {
   const {lab,db,artists,connect,tls}=context
   const {totp}=await import('./account-lab.mjs')
   const {start}=await import('./six-tracker.mjs')
@@ -57,7 +63,7 @@ async function startTracker(context,ctx,keep) {
   await ctx.route('**/*',async route=>{
     const req=route.request()
     const u=new URL(req.url())
-    if(u.protocol!=='https:'||!/^127\.0\.0\.[1-6]$/.test(u.hostname)) return route.abort()
+    if(u.protocol!=='https:'||(lan?![entry.origin,...Object.values(lan.origins)].includes(u.origin):!/^127\.0\.0\.[1-6]$/.test(u.hostname))) return route.abort()
     const cookie=(await req.allHeaders()).cookie||''
     if(u.origin!==lab.base && cookie.includes('__Host-psina=')) crossed=true
     if(u.origin===lab.base && u.pathname==='/auth/login' && req.method()==='POST')prompts++
@@ -66,6 +72,15 @@ async function startTracker(context,ctx,keep) {
   // Enrollment exercised the previous and +1 OTP slots. Avoid a replay on fast hosts.
   const remaining=65000-(Date.now()-Date.parse(result.started))
   if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining))
+  if(lan){
+    const landing=await ctx.newPage()
+    const response=await landing.goto(entry.origin)
+    assert.equal(response.status(),200)
+    assert.equal(await landing.locator('a').count(),6)
+    assert.equal((await response.serverAddr()).ipAddress,lan.ip)
+    await landing.close()
+    mark('IP entry, HTTPS and six application links verified')
+  }
   const prompt=ctx.waitForEvent('page',{timeout:30000}).then(async p=>{
     await p.waitForURL(u=>u.origin===lab.base,{waitUntil:'domcontentloaded',timeout:20000})
     await p.locator('#guest').waitFor()
@@ -197,7 +212,8 @@ function pin(cert) {
 }
 const hook=registerHooks({load(url,options,next){
   if(url===pathToFileURL(entry).href){
-    const src=readFileSync(entry,'utf8')
+    let src=readFileSync(entry,'utf8').replaceAll('\r\n','\n')
+    if(lan)src=reviseSite(src)
     assert(src.includes('await jointCheck({connect,lab,db,artists,'))
     return {format:'module',source:src.replace('await jointCheck({connect,','await jointCheck({owner,product,connect,'),shortCircuit:true}
   }
@@ -207,9 +223,12 @@ const hook=registerHooks({load(url,options,next){
     assert.equal(code.split(match).length,2,'M10 fixture drift')
     code=code.replace(match,replacement)
   }
+  if(lan)reviseJoint(edit)
+  else {
   edit('headless:true}',"headless:true,args:['--no-proxy-server','--ignore-certificate-errors-spki-list='+globalThis.sixPin(tls('cert'))]}")
   edit('ignoreHTTPSErrors:true',"serviceWorkers:'block'")
   edit('await signIn(artists.a);','const tracker=await globalThis.sixTracker(context,ctx,keep);')
+  }
   edit('await shnir.revoke({offline:true});','const six=await globalThis.sixClients({context,ctx,keep,tracker,shnir,lode,issue,revision,page,exact});\n    await shnir.revoke({offline:true});')
   edit('await lode.revoke({offline:true});','await six.afterShnir();\n    await lode.revoke({offline:true});')
   edit('await denied(revision);','await denied(revision);\n    await six.afterLode();')
@@ -230,13 +249,13 @@ try {
   await import(pathToFileURL(entry))
   assert(labRoot && !existsSync(labRoot),'disposable lab was not removed')
   assert.equal(crossed,false)
-  assert.equal(prompts,1)
-  mark(globalExit?'fresh Smelter login, final runs.read revocation and lab cleanup passed':'all outage checks, Smelter recovery, read-only viewer restrictions and temporary lab cleanup passed')
+  assert.equal(prompts,manual?0:1)
+  mark(manual?'Operator window closed, temporary lab removed':globalExit?'fresh Smelter login, final runs.read revocation and lab cleanup passed':'all outage checks, Smelter recovery, read-only viewer restrictions and temporary lab cleanup passed')
   result.success=true
 } catch (error) {
   result.success=false
   result.error=error.code||error.name
-  console.error('SIX failed',result.error,String(error.stack).split('\n').filter(l=>l.trim().startsWith('at ')).slice(0,9).join('\n'))
+  console.error('SIX failed',result.error, error.name==='AssertionError'?String(error.message).split('\n')[0].slice(0,100):'',String(error.stack).split('\n').filter(l=>l.trim().startsWith('at ')).slice(0,9).join('\n'))
   process.exitCode=1
 } finally {
   hook.deregister()

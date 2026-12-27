@@ -70,7 +70,8 @@ export async function start({lab,db,artists,connect,tls,ctx}){
   let stage='configure'
   try{
     const exe=await getBinary(root,dir)
-    const {origin,args}=await endpoint('127.0.0.6')
+    const net=globalThis.sixNetwork
+    const {origin,args}=net?{origin:net.origins.kb,args:['--listen',net.ip+':8449','--origin',net.origins.kb]}:await endpoint('127.0.0.6')
     const {client_id:clientId,client_secret}=lab.command('oidc-client','web',origin+'/callback',origin+'/backchannel')
     const save=async(name,value)=>{
       const file=join(dir,name)
@@ -103,6 +104,7 @@ export async function start({lab,db,artists,connect,tls,ctx}){
     const created=await call('/api/v1/pages',owner,doc)
     assert.equal(created.status,200)
     const path='/api/v1/pages/'+(await created.json()).id
+    if(net&&!ctx)return {origin,clientId,close}
     stage='browser web OIDC'
     page=await ctx.newPage()
     page.setDefaultTimeout(20000)

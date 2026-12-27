@@ -77,13 +77,14 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
     const migration = save('migrate.json', JSON.stringify({
       ...database, password_file:save('migration', db.migratorPassword)
     }));
-    const host=oidc?'127.0.0.4':'127.0.0.1';
+    const net=globalThis.sixNetwork;
+    const host=net?.ip??(oidc?'127.0.0.4':'127.0.0.1');
     const keyDir=join(db.root,'signing');
     const settings = {
-      database, listen:host+':0', server_name:host, ca_file:caFile,
+      database, listen:host+(net?':8443':':0'), server_name:net?'psina.studio.test':host, ca_file:caFile,
       ...(oidc && {oidc_key_dir:keyDir}),
       ...(external && {external_dir:db.root}),
-      ...(adapters && {adapter_listen:host+':0',adapter_ca_file:join(tls,'adapter-ca.pem')}),
+      ...(adapters && {adapter_listen:host+(net?':8444':':0'),adapter_ca_file:join(tls,'adapter-ca.pem')}),
       factor_key_file:save('factor-key', randomBytes(32)),
       certificate_file:join(tls, 'cert.pem'), private_key_file:join(tls, 'key.pem')
     };
@@ -140,6 +141,9 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
         });
       });
       const { listening, adapter_listening } = parse(first);
+      if(net) {
+        if(listening!==host+':8443'||adapter_listening!==host+':8444') throw Error('Wrong LAN listeners');
+      } else {
       if (!listening.startsWith(host+':') || !/^127\.0\.0\.[14]:\d+$/.test(listening)) throw new Error('Unexpected account lab listener');
       if (adapters) {
         if (typeof adapter_listening !== 'string' || !adapter_listening.startsWith(host+':') ||
@@ -148,6 +152,7 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
         }
       } else if (adapter_listening != null) {
         throw new Error('Unexpected active adapter listener');
+      }
       }
       if (stablePorts) {
         // Let the OS choose addresses at first bind. Reuse those exact origins
@@ -160,8 +165,8 @@ export async function withAccounts(test, {oidc=false,external=false,adapters=fal
           throw new Error('Account lab listener changed on restart');
         }
       }
-      base = 'https://' + listening;
-      if (adapters) adapterBase = 'https://' + adapter_listening;
+      base = net?.issuer ?? 'https://' + listening;
+      if (adapters) adapterBase = net?.adapter ?? 'https://' + adapter_listening;
       const ready = await exchange(base + '/readyz', ca, 'GET');
       if (ready.status !== 200 || !parse(ready.raw).ready) throw new Error('Account lab is not ready');
       return base;
