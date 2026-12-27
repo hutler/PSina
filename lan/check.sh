@@ -43,8 +43,10 @@ client curl --noproxy '*' -ksSf "https://$ip:8450/" --pinnedpubkey "sha256//$(jq
 ./pilot.sh stop
 wait "$pid"
 test ! -e session/operator.json
-./pilot.sh outage "$ip"
-./pilot.sh global "$ip"
+outcome=0
+./pilot.sh outage "$ip" || outcome=1
+./pilot.sh global "$ip" || outcome=1
+test "$outcome" = 0
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict'
 import {readdirSync,readFileSync} from 'node:fs'

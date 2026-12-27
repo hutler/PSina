@@ -22,7 +22,13 @@ export function reviseSite(src){
   src=src.slice(0,a)+"const r=spawnSync(bin('seed-test'),['server::channels::tests::psina_seed','--ignored','--exact'],"+src.slice(b)
   assert(src.includes("'https://127.0.0.1:8443/callback'"))
   return src.replace("'https://127.0.0.1:8443/callback'",JSON.stringify(origins.smelter+'/callback'))
-    .replace("if(process.env.SMELTER_PLAYWRIGHT) {","if(!joint && process.env.SMELTER_PLAYWRIGHT) {")
+    .replace("await browserCheck({site,","if(!joint) await browserCheck({site,")
+    // Finish a pending background poll before the local logout advances the feed.
+    // The pinned authority performs its own two mandatory post-logout syncs.
+    .replace("await session.logout();","clearInterval(timer); await site.sync(); console.log('Smelter: local logout'); await session.logout();")
+    .replace("const second=await login();","console.log('Smelter: re-entry'); const second=await login();")
+    .replace("const live=await login();","console.log('Smelter: restarted'); const live=await login();")
+    .replace("const {pipeline}=await session.run","console.log('Smelter: attempt'); const {pipeline}=await session.run")
     .replace('const fresh=await login();',"if(process.env.SIX_EXIT==='pilot')return; const fresh=await login();")
 }
 export function reviseJoint(edit) {

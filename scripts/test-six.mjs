@@ -217,6 +217,12 @@ const hook=registerHooks({load(url,options,next){
     assert(src.includes('await jointCheck({connect,lab,db,artists,'))
     return {format:'module',source:src.replace('await jointCheck({connect,','await jointCheck({owner,product,connect,'),shortCircuit:true}
   }
+  if(lan&&url===pathToFileURL(join(sm,'scripts/m10-authority.mjs')).href){
+    // Diagnostic labels only. No request bodies, tokens or local user data.
+    const source=readFileSync(join(sm,'scripts/m10-authority.mjs'),'utf8').replace(
+      'check(response.statusCode===200', "if(response.statusCode!==200)console.log('M10 response',body.action,response.statusCode); check(response.statusCode===200")
+    return {format:'module',source,shortCircuit:true}
+  }
   if(url!==pathToFileURL(joint).href)return next(url,options)
   let code=readFileSync(joint,'utf8').replaceAll('\r\n','\n')
   function edit(match,replacement){
