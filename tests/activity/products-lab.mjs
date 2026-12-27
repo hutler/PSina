@@ -41,18 +41,7 @@ export async function inspect(root,owner,feed,product,subject,test){
   const sender=new DatabaseSync(join(root,randomUUID()+'.db'));
   try{
     const journal=createJournal(receiver),outbox=createOutbox(sender);
-    const portal=createPortal({journal,sources:[{binding,...product,async resolve(input){
-      const start=performance.now();
-      try{
-        const ids=await product.resolve(input);
-        console.log(JSON.stringify({check:binding.source,op:input.operation,result:ids.length,
-          ms:Math.round(performance.now()-start),expired:input.signal.aborted}));
-        return ids;
-      }catch(error){
-        console.log(JSON.stringify({check:binding.source,op:input.operation,failed:true}));
-        throw error;
-      }
-    }}]});
+    const portal=createPortal({journal,sources:[{binding,...product}]});
     const matrix=[];
     const context=person=>({studio:binding.studio,person,session:'s',project:binding.project,
       installations:[binding.installation],live:()=>true});
@@ -94,10 +83,14 @@ export async function inspect(root,owner,feed,product,subject,test){
       assert.deepEqual([...refs].sort(),all.sort());
       const event=allow===null?null:events[refs.indexOf(expected.allow)];
       const ids=event?[event.event_id]:[];
-      matrix.push({allowed:ids.length,hidden:expected.hide.length});
+      const sample={allowed:ids.length,hidden:expected.hide.length};
+      matrix.push(sample);
       assert.deepEqual(await read(events,expected.person),ids);
       const ctx=context(person);
+      const start=performance.now();
       const page=await portal.page(ctx,{source:binding.source});
+      sample.pageMs=Math.round(performance.now()-start);
+      console.log(JSON.stringify({check:binding.source,pageMs:sample.pageMs,expected:ids.length,actual:page.total}));
       if(!event){
         assert.deepEqual(page,{items:[],total:0,counts:{},next:null});
         for(const hidden of events)await denied(hidden,person);
@@ -132,28 +125,13 @@ export async function inspect(root,owner,feed,product,subject,test){
 export function files(){
   return withFiles(async ctx=>{
     const {storage,people:{anna,ilya,vera},origin,lab}=ctx;
+    const {rows:[rpc]}=await lab.db.admin.query(`SELECT proconfig FROM pg_proc
+      WHERE oid='psina.files_rpc(text,text,jsonb,bytea)'::regprocedure`);
+    assert.ok(rpc.proconfig.includes('join_collapse_limit=1'));
     const binding=channel('files',ctx.installation);
     await installPostgres(storage.admin,binding);
     const feed=await postgresFeed(storage.pool,binding);
-    function measure(stage,fn){
-      return async(...args)=>{
-        const start=performance.now();
-        let success=false,delay;
-        const samples={};
-        const poll=stage==='decision'?setInterval(async()=>{
-          const {rows}=await lab.db.admin.query(`SELECT state,wait_event_type,wait_event,
-            CASE WHEN query LIKE '%psina.files_rpc%' THEN 'decision' ELSE 'other' END AS op
-            FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND state <> 'idle'`);
-          const tag=rows.map(r=>[r.op,r.state,r.wait_event_type,r.wait_event].join('/')).join(',')||'none';
-          samples[tag]=(samples[tag]||0)+1;
-        },40):null;
-        try{const result=await fn(...args);success=true;if(stage==='decision')delay=Date.now()-result.checkedAt;return result;}
-        finally{clearInterval(poll);console.log(JSON.stringify({stage,success,ms:Math.round(performance.now()-start),delay,samples}));}
-      };
-    }
-    const product=filesProduct({...ctx,feed:{...feed,current:measure('current',feed.current)},
-      store:{...ctx.store,tx:measure('tx',ctx.store.tx)},authority:measure('decision',ctx.authority),
-      clientId:ctx.options.clientId});
+    const product=filesProduct({...ctx,feed,clientId:ctx.options.clientId});
     const request=(path,headers={},method='GET',body)=>exchange(origin+path,lab.ca,method,headers,body);
     async function session(person){
       const start=await request('/login');

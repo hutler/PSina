@@ -7,7 +7,6 @@ permissions:
   contents: read
 jobs:
   regression:
-    if: false
     uses: ./.github/workflows/m19.yml
     permissions:
       contents: read
@@ -15,7 +14,6 @@ jobs:
     with:
       activity: true
   profile:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +68,7 @@ jobs:
           node --version
           mkdir -p "$RUNNER_TEMP/a20"
           sha256sum activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs \
-            workspace/public/* schemas/extensions/activity*.json > "$RUNNER_TEMP/a20/inputs.txt"
+            workspace/public/* schemas/extensions/activity*.json migrations/044_file_planning.sql > "$RUNNER_TEMP/a20/inputs.txt"
           for file in activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs workspace/public/*.js; do
             node --check "$file"
           done
@@ -113,13 +111,24 @@ jobs:
             target/debug/build
             target/debug/deps
             target/debug/.fingerprint
-      - name: T204 isolated file decision timings
+      - name: T204 isolated file decisions on a fresh database
         run: |
           npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
           node tests/activity/products.mjs files
+      - name: A20 five mutually authenticated sources and snapshot recovery
+        run: node tests/activity/transport.mjs
+      - name: T208 portal and Chrome
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/activity/browser.mjs
       - name: Confirm identical components
         if: always() && steps.build.outcome == 'success'
         run: |
           sha256sum --check "$RUNNER_TEMP/a20/inputs.txt"
           sha256sum --check "$RUNNER_TEMP/a20/sha256.txt"
           git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: A20-${{ matrix.os }}
+          path: ${{ runner.temp }}/a20/
+          if-no-files-found: error
