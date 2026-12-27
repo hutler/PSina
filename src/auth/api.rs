@@ -100,6 +100,9 @@ fn valid(t: &str, v: &Value) -> bool {
         "array" => v
             .as_array()
             .is_some_and(|a| !a.is_empty() && a.len() <= 64 && a.iter().all(Value::is_object)),
+        "layout" => v
+            .as_array()
+            .is_some_and(|a| a.len() <= 512 && a.iter().all(|v| valid("id", v))),
         "ids" => v
             .as_array()
             .is_some_and(|a| a.len() <= 32 && a.iter().all(|v| valid("id", v))),
@@ -117,6 +120,12 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
         .path()
         .strip_prefix("/api/v1/")
         .ok_or("version_unsupported")?;
+    let prefix = if path.starts_with("workspace/extensions/") {
+        "workspace/"
+    } else {
+        ""
+    };
+    let path = &path[prefix.len()..];
     let (path, id) = match path.split_once('/') {
         Some(("extensions", rest)) if rest.starts_with("installations/") => {
             let (id, action) = rest["installations/".len()..].split_once('/').ok_or(bad)?;
@@ -124,7 +133,7 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
                 return Err(bad);
             }
             (
-                format!("extensions/installations/{{id}}/{action}"),
+                format!("{prefix}extensions/installations/{{id}}/{action}"),
                 Some(id),
             )
         }
@@ -135,7 +144,7 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
         {
             (format!("{resource}/{{id}}"), Some(id))
         }
-        _ => (path.to_owned(), None),
+        _ => (format!("{prefix}{path}"), None),
     };
     let route = ROUTES
         .iter()
@@ -144,7 +153,20 @@ fn parse(uri: &Uri, method: &Method, bytes: &[u8]) -> Api<Call> {
     let mut body = json!({});
     let mut page = None;
     let mut op = path;
-    if *method == Method::GET {
+    if *method == Method::GET && matches!(op.as_str(), "workspace" | "workspace/management") {
+        if !bytes.is_empty() {
+            return Err(bad);
+        }
+        if let Some(q) = uri.query() {
+            let project = q
+                .strip_prefix("project=")
+                .filter(|p| valid_id(p))
+                .ok_or(bad)?;
+            body["project"] = json!(project);
+        } else if op == "workspace/management" {
+            return Err(bad);
+        }
+    } else if *method == Method::GET {
         if !bytes.is_empty()
             || (!route.list && uri.query().is_some())
             || (id.is_none() && op.contains('{'))
@@ -247,7 +269,7 @@ fn credentials(
         peer: String::new(),
         fields: Value::Null,
     };
-    if *method == Method::POST
+    if matches!(*method, Method::POST | Method::PUT)
         && req.header("content-type").split(';').next() != Some("application/json")
     {
         return Err("invalid_request");
@@ -266,7 +288,7 @@ fn credentials(
     let cookie = req.cookie().ok_or("unauthenticated")?;
     if req.header("x-psina") != "1"
         || req.header("x-csrf").is_empty()
-        || ((*method == Method::POST || req.headers.contains_key("origin"))
+        || ((*method != Method::GET || req.headers.contains_key("origin"))
             && req.header("origin") != service.origin)
     {
         return Err("denied");
@@ -287,8 +309,25 @@ async fn run(
     let db = database::open(&service.db)
         .await
         .map_err(|_| "unavailable")?;
-    let row = db
-        .query_one(
+    let row = if call.op == "workspace" || call.op.starts_with("workspace/") {
+        if csrf.is_some() {
+            return Err("denied");
+        }
+        let (sql, op) = if call.op.starts_with("workspace/extensions/") {
+            (
+                "SELECT psina.workspace_extension($1,$2,$3::text::jsonb,$4)::text",
+                &call.op["workspace/".len()..],
+            )
+        } else {
+            (
+                "SELECT psina.workspace_call($1,$2,$3::text::jsonb,$4)::text",
+                call.op.as_str(),
+            )
+        };
+        db.query_one(sql, &[&credential, &op, &call.body.to_string(), &id])
+            .await
+    } else {
+        db.query_one(
             if call.op.starts_with("extensions/") {
                 "SELECT psina.extension_call($1,$2,$3,$4::text::jsonb,$5)::text"
             } else {
@@ -297,7 +336,8 @@ async fn run(
             &[&credential, &csrf, &call.op, &call.body.to_string(), &id],
         )
         .await
-        .map_err(|_| "unavailable")?;
+    }
+    .map_err(|_| "unavailable")?;
     let reply: Value = serde_json::from_str(row.get(0)).map_err(|_| "unavailable")?;
     if let Some(reason) = reply["error"].as_str() {
         return Ok(error(reason, id));

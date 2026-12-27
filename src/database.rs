@@ -43,6 +43,7 @@ const SCRIPTS: &[&str] = &[
     include_str!("../migrations/039_extension_trust.sql"),
     include_str!("../migrations/040_extension_access.sql"),
     include_str!("../migrations/041_extension_lifecycle.sql"),
+    include_str!("../migrations/042_workspace.sql"),
 ];
 
 pub async fn open(db: &Config) -> Result<Client, tokio_postgres::Error> {

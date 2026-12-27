@@ -120,11 +120,16 @@ pub async fn console(db: &Config, mode: &str, args: &[&str]) -> Result<Value, &'
     }
     let (kind, redirect, back, secret) = match args {
         ["native" | "cli", "http://127.0.0.1/callback"] => ("native", args[1], None, None),
-        ["web", redirect, logout] => {
+        ["web" | "workspace", redirect, logout] => {
             let callback = https_uri(redirect).ok_or("invalid_callback")?;
             let back = https_uri(logout).ok_or("invalid_logout_uri")?;
             if callback.origin() != back.origin() || callback == back {
                 return Err("invalid_logout_uri");
+            }
+            if args[0] == "workspace"
+                && (callback.path() != "/callback" || back.path() != "/backchannel")
+            {
+                return Err("invalid_workspace_uri");
             }
             (
                 "web",
@@ -160,7 +165,14 @@ pub async fn console(db: &Config, mode: &str, args: &[&str]) -> Result<Value, &'
     )
     .await
     .map_err(|_| "registration_failed")?;
-    if args[0] == "cli" {
+    if args[0] == "workspace" {
+        tx.execute(
+            "INSERT INTO psina.workspace_clients(client_id) VALUES($1)",
+            &[&id],
+        )
+        .await
+        .map_err(|_| "registration_failed")?;
+    } else if args[0] == "cli" {
         tx.execute(
             "INSERT INTO psina.api_clients(client_id) VALUES($1)",
             &[&id],
