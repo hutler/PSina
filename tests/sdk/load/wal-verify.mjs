@@ -132,7 +132,7 @@ export function verify(data,expected){
     checkpoint:false,edge:false}));
   const bin=at=>bins[Math.floor((at-start)/ms)];
   const seen=new Set(),decisions=[],logins=[];
-  let negative=0;
+  let negative=0,lateStarts=0,completedLogins=0;
   for(const r of samples){
     const access=r.kind==='decision',rate=access?50:5;
     const due=r.index*ms/rate,key=r.kind+'-'+r.index;
@@ -145,12 +145,16 @@ export function verify(data,expected){
     seen.add(key);
     const b=bins[Math.floor(due/ms)],lag=Math.max(0,r.atMs-due),elapsed=r.latencyMs+lag;
     if(!positive)negative++;
+    if(r.atMs>=span*ms || r.status<0)lateStarts++;
+    if(!access && r.ok)completedLogins++;
     if(!r.ok){b.errors++;if(access)b.decisionsFailed++;}
     b.maxMs=Math.max(b.maxMs,Math.ceil(elapsed));
     b.dispatchMs=Math.max(b.dispatchMs,Math.ceil(lag));
     if(due>=300000)(access?decisions:logins).push(elapsed);
   }
   valid(seen.size===span*55 && negative===span*10,'samples');
+  valid(core.completed===completedLogins && core.logins===completedLogins+1 &&
+    core.lateStarts===lateStarts && core.oidcErrors===run.oidcErrors,'accounting');
   const percentile=(a,p)=>Math.ceil(a.sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]*1000)/1000;
   valid(core.decisionMs.p95===percentile(decisions,.95) && core.decisionMs.p99===percentile(decisions,.99) &&
     core.loginUpperMs.p95===percentile(logins,.95) && core.errors===total(bins.slice(300),'errors') &&
@@ -274,6 +278,7 @@ export function verify(data,expected){
     noObservedWalIo:summarize(bins.filter(b=>!b.writeTicks && !b.syncTicks)),
     cleanSeconds:summarize(bins.filter(b=>!b.errors)),controls,worst,deliveryMs:core.queue.delivery,
     p95:core.decisionMs.p95,p99:core.decisionMs.p99,loginP95:core.loginUpperMs.p95,
+    lateStarts,completedLogins,oidcErrors:core.oidcErrors,negative,
     thresholdsMet:report.thresholdsMet};
   if(series==='combined'){
     const f=data.files;
