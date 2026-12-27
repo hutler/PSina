@@ -87,6 +87,10 @@ async function exercise(lab){
     check(row.refreshed,'heartbeat_refresh');
   }
 
+  if(process.argv.includes('--pressure')){
+    const {pressure}=await import('./pressure-queue.mjs');
+    await pressure(lab,fixture,code,channel,alice,initial);
+  }
   if(process.argv.includes('--race'))await race(db,c=>decide(c,alice,initial,true));
 
   // This fixture value keeps the read branch deterministic even on a slow
