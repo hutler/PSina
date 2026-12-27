@@ -167,7 +167,8 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
         const {status,result}=await core(issuer,ca,session.token,'GET','workspace?project='+project);
         validate(status===200 && live() && result.data.person.id===session.subject &&
           result.data.project===project);
-        const installations=result.data.cards.filter(c=>c.can_open && c.state==='active').map(c=>c.id);
+        const installations=result.data.cards.filter(c=>c.can_open && c.state==='active' &&
+          (!activity.matches || activity.matches(project,c))).map(c=>c.id);
         return {studio:activity.studio,person:session.subject,session:id,project,installations,live};
       }
       if (get && /^\/go\/[A-Za-z0-9_-]{43}$/.test(req.url)) {
@@ -315,11 +316,14 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const file = path => {validate(isAbsolute(path));return readFileSync(path);};
     const config = JSON.parse(file(process.argv[2]));
     const registration = JSON.parse(file(config.registration_file));
-    const app = await startWorkspace({origin:config.origin,issuer:config.issuer,host:config.host,
+    const activity=config.activity_file===undefined ? undefined :
+      (await import('../activity/runtime.mjs')).loadActivity(config.activity_file);
+    const app = await startWorkspace({origin:config.origin,issuer:config.issuer,host:config.host,activity,
       clientId:registration.client_id,clientSecret:registration.client_secret,
       ca:file(config.ca_file),cert:file(config.certificate_file),key:file(config.key_file)});
-    process.once('SIGINT', () => void app.close());
-    process.once('SIGTERM', () => void app.close());
+    const stop=async()=>{await app.close();await activity?.close();};
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
     console.log('PSina workspace ready');
   } catch {
     console.error('PSina workspace startup failed');
