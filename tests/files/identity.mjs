@@ -166,6 +166,6 @@ export async function registerFiles(lab,lead,admin,certificate='a',productOwner=
     rp,pause:()=>transition('paused',3)};
 }
 
-export async function withIdentity(test){
-  return withAccounts(async lab=>test(await setup(lab)),{oidc:true,adapters:true,stablePorts:true});
+export async function withIdentity(test,{beforeMigration}={}){
+  return withAccounts(async lab=>test(await setup(lab)),{oidc:true,adapters:true,stablePorts:true,beforeMigration});
 }

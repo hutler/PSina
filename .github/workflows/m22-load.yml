@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/m22-load.yml'
       - 'tests/sdk/load/**'
+      - '!tests/sdk/load/**.md'
       - 'scripts/load/**'
       - 'tests/activity/**'
       - 'tests/files/**'
@@ -53,11 +54,22 @@ jobs:
         run: |
           node scripts/openapi.mjs
           cargo build --locked --bin psina --example lab-cert
-      - name: T227 short diagnostic, dedicated rig still required
-        run: node tests/sdk/load/run.mjs
+      - name: T227 reference diagnostic, dedicated rig still required
+        run: node tests/sdk/load/run.mjs default
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: A22-load-${{ matrix.os }}
           path: ${{ runner.temp }}/a22-load/
+          if-no-files-found: error
+      - name: Repeat on the same runner with limited join planning
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          mkdir "$RUNNER_TEMP/compare"
+          RUNNER_TEMP="$RUNNER_TEMP/compare" node tests/sdk/load/run.mjs join4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        with:
+          name: A22-join4-${{ matrix.os }}
+          path: ${{ runner.temp }}/compare/a22-load/
           if-no-files-found: error

@@ -4,7 +4,7 @@ import {openStore} from '../../files/store.mjs';
 import {scan} from '../../files/scan.mjs';
 import {startFiles} from '../../files/server.mjs';
 
-export async function withFiles(test,{now=Date.now,onBlock,scanner=scan}={}){
+export async function withFiles(test,{now=Date.now,onBlock,scanner=scan,beforeMigration}={}){
   return withIdentity(ctx=>withStorage(async db=>{
     const messages=[];
     const store=await openStore({...db,now,scan:scanner});
@@ -20,5 +20,5 @@ export async function withFiles(test,{now=Date.now,onBlock,scanner=scan}={}){
       return await test({...ctx,storage:db,origin:app.origin,store,stop,restart,
         logs:()=>messages.join('\n'),metrics:()=>app.metrics()});
     }finally{await stop();}
-  }));
+  }),{beforeMigration});
 }

@@ -13,8 +13,21 @@ import {withFiles} from '../../files/lab.mjs';
 import {prepareTransfers} from './files.mjs';
 
 const seconds=profile.duration+profile.warmup;
+const planner=process.argv[2]??'default';
+check(process.argv.length<=3 && ['default','join4'].includes(planner),'unknown_planner');
+async function beforeMigration(db){
+  // Only the disposable issuer's runtime role. No changes to the migrator,
+  // file database, installed software, shared server or user configuration.
+  if(planner==='join4')await db.admin.query(
+    'ALTER ROLE psina_app IN DATABASE postgres SET join_collapse_limit=4');
+  const runtime=await db.connect('psina_app',db.appPassword);
+  try{
+    const {rows:[row]}=await runtime.query('SHOW join_collapse_limit');
+    check(row.join_collapse_limit===(planner==='join4'?'4':'8'),'unexpected_planner');
+  }finally{await runtime.end();}
+}
 const root=join(process.env.RUNNER_TEMP,'a22-load');
-const report={acceptance:false,diagnostic:true,thresholdsMet:false,
+const report={acceptance:false,diagnostic:true,thresholdsMet:false,planner,
   commit:process.env.GITHUB_SHA,arch:process.arch,os:process.platform,platform:version(),
   node:process.version,cpu:cpus().length,memoryBytes:totalmem(),separateGenerator:false,profile};
 
@@ -251,8 +264,8 @@ async function measure(name,lab,files){
 mkdirSync(root,{recursive:true});
 for(const name of ['core','combined']){
   try{
-    if(name==='core')await withAccounts(lab=>measure(name,lab),{oidc:true,adapters:true,stablePorts:true});
-    else await withFiles(ctx=>measure(name,ctx.lab,ctx));
+    if(name==='core')await withAccounts(lab=>measure(name,lab),{oidc:true,adapters:true,stablePorts:true,beforeMigration});
+    else await withFiles(ctx=>measure(name,ctx.lab,ctx),{beforeMigration});
   }catch(error){
     report.failures??={};
     report.failures[name]={reason:error instanceof Failure?error.message:'load_failed',
