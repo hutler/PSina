@@ -51,7 +51,11 @@ export async function withBrowser(ctx,fn){
       assert.ok(safe(await page.locator('body').innerText()));
       assert.ok(!await page.locator('input:visible,iframe,object,embed').count());
       await inspectStorage(page);
-      const bytes=await page.screenshot({fullPage:true,animations:'disabled',caret:'hide'});
+      const addresses=page.locator('dd,small').filter({hasText:/https:\/\//i});
+      const options={animations:'disabled',caret:'hide',mask:[addresses]};
+      const bytes=await page.locator('#dialog').isVisible()
+        ?await page.locator('#dialog').screenshot(options)
+        :await page.screenshot({fullPage:true,...options});
       writeFileSync(join(dir,file+'.png'),bytes,{flag:'wx'});
       screens.push({file:file+'.png',sha256:sha(bytes).digest('hex'),width:bytes.readUInt32BE(16),
         height:bytes.readUInt32BE(20)});

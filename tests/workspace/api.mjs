@@ -82,6 +82,11 @@ async function run({lab,people,first,second,portal}) {
   const edit={project:'tide',expected_version:0,order:['wiki-two','wiki-one'],hidden:['wiki-one'],...key()};
   const [a,b]=await Promise.all([call(employee,prefs,200,edit),call(employee,prefs,200,edit)]);
   check(a.request_id===b.request_id && a.data.version===1);
+  const {rows}=await lab.db.migrator.query(`SELECT h.request_id,h.actor_id,h.details
+    FROM psina.extension_history h JOIN psina.extension_outbox USING(request_id)
+    WHERE h.operation='workspace/preferences'`);
+  assert.deepEqual(rows,[{request_id:a.request_id,actor_id:ilya.id,
+    details:{studio:'tide',project:'tide',version:1}}]);
   await call(employee,prefs,409,{...edit,hidden:[]});
   await call(employee,prefs,409,{...edit,...key()});
   await call(employee,prefs,403,{...edit,...key(),expected_version:1,order:['north-chat'],hidden:[]});
@@ -99,6 +104,7 @@ async function run({lab,people,first,second,portal}) {
   assert.deepEqual(reset.data,{version:2,order:['wiki-two'],hidden:[]});
 
   stage='bff';
+  assert.equal((await exchange(portal.origin+'/login',lab.ca,'GET',{'Sec-Fetch-Site':'cross-site'})).status,403);
   const begin=await exchange(portal.origin+'/login',lab.ca,'GET');
   check(begin.status===303 && begin.headers.location.startsWith(lab.base+'/oidc/authorize?'));
   const bind=begin.headers['set-cookie'][0].split(';')[0];
@@ -145,7 +151,7 @@ async function run({lab,people,first,second,portal}) {
   assert.equal((await exchange(base,lab.ca,'GET',headers)).status,401);
   check(before===hash(lab.service));
   return {test:'T182–T185',commit:process.env.GITHUB_SHA,os:process.platform,binarySha256:before,
-    roles:5,projects:2,installations:3,isolated:true,duplicateReceipts:0,hiddenStillAllowed:true,
+    roles:5,projects:2,installations:3,isolated:true,duplicateReceipts:0,layoutEvents:1,hiddenStillAllowed:true,
     staleReplayDenied:true,untrustedTargetsDenied:true,lateNavigationDenied:true,logoutDenied:true};
 }
 try {

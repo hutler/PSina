@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
+import {exchange} from '../../scripts/account-lab.mjs';
 import {action,apiPath,card,gone,inspectStorage,readWorkspace,ready,signIn,signOut,switchProject} from './ui.mjs';
 
 const one='wiki-one',two='wiki-two',north='north-chat';
 const service='#catalog [data-installation="wiki-one"]';
 const adminApi='/api/v1/extensions/installations/wiki-one/';
 const click=(page,selector)=>page.locator(selector).click();
+
+// Playwright's route.fetch runs outside Chrome and does not inherit the
+// browser's certificate pin. Use the same private CA as the API checks.
+async function intercepted(ctx,route){
+  const request=route.request();
+  assert.equal(new URL(request.url()).origin,ctx.portal.origin);
+  const {status,headers,raw}=await exchange(request.url(),ctx.lab.ca,request.method(),
+    await request.allHeaders(),request.postDataBuffer());
+  assert.equal(status,200);
+  delete headers['content-length'];
+  delete headers['transfer-encoding'];
+  return {status,headers,json:JSON.parse(raw)};
+}
 
 async function operation(page,pathname,selector,expected=200){
   const [response]=await Promise.all([
@@ -199,11 +213,11 @@ export async function contextChange(ctx,{session}){
     const held=Promise.withResolvers(),release=Promise.withResolvers();
     await page.route(portal.origin+apiPath+'/select',async route=>{
       try {
-        const response=await route.fetch();
-        held.resolve((await response.json()).data.project);
+        const response=await intercepted(ctx,route);
+        held.resolve(response.json.data.project);
         await release.promise;
-        await route.fulfill({response}).catch(()=>{});
-      } catch {held.resolve(null);}
+        await route.fulfill(response).catch(()=>{});
+      } catch(e) {held.reject(e);await route.abort().catch(()=>{});}
     },{times:1});
     try {
       await page.locator('#project').selectOption('north');
@@ -275,10 +289,10 @@ export async function faults(ctx,{session,photo}){
     // cannot emit an arbitrary destination or an unsupported template.
     const markup='<b data-probe="foreign">untrusted</b>';
     await page.route(endpoint,async route=>{
-      const response=await route.fetch(),json=await response.json();
+      const response=await intercepted(ctx,route),{json}=response;
       json.data.cards.find(c=>c.id===one).description=markup;
       json.data.cards.find(c=>c.id===two).template='foreign-frame';
-      await route.fulfill({response,json});
+      await route.fulfill(response);
     },{times:1});
     await page.reload();
     await ready(page,card(one));
@@ -290,9 +304,9 @@ export async function faults(ctx,{session,photo}){
     let escaped=false;
     await page.route('https://unapproved.invalid/**',route=>{escaped=true;return route.abort();});
     await page.route(endpoint+'/open',async route=>{
-      const response=await route.fetch(),json=await response.json();
+      const response=await intercepted(ctx,route),{json}=response;
       json.data.url='https://unapproved.invalid/';
-      await route.fulfill({response,json});
+      await route.fulfill(response);
     },{times:1});
     await operation(page,apiPath+'/open',card(two)+' [data-action=open]');
     await delay(350);

@@ -69,7 +69,7 @@ nav button[aria-current], nav button:hover, nav a:hover, #menu-toggle:hover { co
 nav [aria-current] .icon { color: inherit }
 #menu-toggle { display: none }
 .frame { margin-left: var(--rail) }
-header { display: flex; align-items: center; padding: .85rem var(--gutter); gap: 1rem; background: white; border-bottom: 1px solid var(--line) }
+header { display: flex; flex-wrap: wrap; align-items: center; padding: .85rem var(--gutter); gap: 1rem; background: white; border-bottom: 1px solid var(--line) }
 .person { margin-left: auto; display: flex; align-items: center; gap: .65rem; font-size: .9rem; max-width: 24rem }
 .person strong, #role { display: block }
 #role { font-size: .78rem; color: var(--muted) }
@@ -142,6 +142,7 @@ dialog {
   box-shadow: 0 24px 80px #102c3442; overflow-y: auto;
 }
 dialog::backdrop { background: #0c30366b }
+dialog [inert] { cursor: progress; opacity: .75 }
 body:has(dialog[open]) { overflow: hidden }
 .dialog-head { border-bottom: 1px solid var(--line); padding-bottom: .9rem; margin-bottom: 1.1rem; flex-wrap: nowrap }
 .dialog-head h2 { font-size: 1.35rem }

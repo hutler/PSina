@@ -6,6 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
+  compatibility:
+    uses: ./.github/workflows/m00.yml
+    with:
+      frozen: false
+  recovery:
+    uses: ./.github/workflows/m15.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      frozen: false
   workspace:
     runs-on: ${{ matrix.os }}
     strategy:

@@ -115,6 +115,8 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
       }
       const id = readCookie(req, sessionCookie);
       const session = sessions.get(id);
+      if (get && (path === '/login' || path.startsWith('/go/')) &&
+          req.headers['sec-fetch-site'] === 'cross-site') return reject(403);
       if (get && req.url === '/login') {
         if (attempts.size >= cap || sessions.size >= cap) return reject(429);
         const binding = random();

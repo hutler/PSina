@@ -272,6 +272,12 @@ BEGIN
         FROM jsonb_array_elements_text(requested) WITH ORDINALITY AS entries(item,pos);
     result:=psina.workspace_view(scope,who,proj)->'preferences';
     INSERT INTO psina.workspace_receipts VALUES(who,idem,req,digest,result);
+    INSERT INTO psina.extension_history(request_id,actor_id,operation,details)
+        VALUES(req,who,'workspace/preferences',
+               jsonb_build_object('studio',scope,'project',proj,'version',revision+1));
+    INSERT INTO psina.auth_events(actor_id,action,reason)
+        VALUES(who,'workspace.preferences','applied');
+    INSERT INTO psina.extension_outbox(request_id) VALUES(req);
     RETURN jsonb_build_object('request_id',req,'operation','workspace/preferences','data',result);
 END;
 $$;

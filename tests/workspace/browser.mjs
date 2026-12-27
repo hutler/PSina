@@ -3,6 +3,7 @@
 import {withWorkspace,independent} from './lab.mjs';
 import {withBrowser,keyboard,signIn} from './ui.mjs';
 import {contextChange,expand,faults,layout,matrix,pause} from './journeys.mjs';
+import {wizard} from './wizard.mjs';
 
 let stage='setup';
 try {
@@ -14,6 +15,8 @@ try {
       await ctx.second.sync();
       report[stage]=await journey(ctx,browser)??true;
     }
+    stage='wizard';
+    report.wizard=await wizard(ctx,browser);
     stage='portal_offline';
     await independent(ctx);
     report.offline={productLogin:true,approval:true,revocation:true,emergencyMfa:true};
@@ -29,11 +32,11 @@ try {
     return report;
   }));
 } catch(e) {
-  const where=e.stack?.match(/(browser|journeys|ui|lab|lifecycle|trust|server|api-lab|external-setup)\.mjs:(\d+):/);
+  const frames=[...String(e.stack).matchAll(/([\w-]+\.mjs):(\d+):/g)].slice(0,6).map(x=>x[1]+':'+x[2]);
   const numeric=n=>Number.isSafeInteger(n) && n>=0 && n<=599?n:undefined;
   const code=/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'FAILED';
   const status=e.message?.match(/ \/ (\d{3}) \/ ([a-z_]+)$/);
-  console.error(JSON.stringify({test:'T186',stage,code,file:where?.[1],line:where?.[2],
+  console.error(JSON.stringify({test:'T186',stage,code,frames,
     actual:numeric(e.actual),expected:numeric(e.expected),http:status?.[1],reason:status?.[2]}));
   process.exitCode=1;
 }

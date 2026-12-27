@@ -133,7 +133,7 @@ async fn run() -> Result<(), &'static str> {
             server::serve(config, !tail.is_empty()).await
         }
         _ => Err(
-            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised] | psina oidc-client DB.json web CALLBACK LOGOUT | psina oidc-client DB.json native LOOPBACK | psina oidc-client DB.json disable CLIENT_ID | psina oidc-key DB.json DIR ACTION [KID] | psina oidc-status DB.json | psina external DB.json ACTION ...",
+            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised] | psina oidc-client DB.json web CALLBACK LOGOUT | psina oidc-client DB.json workspace CALLBACK LOGOUT | psina oidc-client DB.json native LOOPBACK | psina oidc-client DB.json disable CLIENT_ID | psina oidc-key DB.json DIR ACTION [KID] | psina oidc-status DB.json | psina external DB.json ACTION ...",
         ),
     }
 }

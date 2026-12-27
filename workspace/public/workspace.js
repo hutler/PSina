@@ -127,6 +127,7 @@
     epoch++;
     pending?.abort();
     pending = null;
+    $('dialog-body').inert = false;
     $('close').disabled = false;
     view.removeAttribute('aria-busy');
   }
@@ -187,12 +188,17 @@
     const controller = pending = new AbortController();
     if (control) control.disabled = true;
     $('close').disabled = dialog.open;
+    $('dialog-body').inert = dialog.open;
     view.setAttribute('aria-busy', 'true');
     try {
       const result = await task(controller.signal);
-      if (index === epoch) success(result);
+      if (index === epoch) {
+        $('dialog-body').inert = false;
+        success(result);
+      }
     } catch (error) {
       if (index !== epoch) return;
+      $('dialog-body').inert = false;
       if ([401,403].includes(error.status) || !onError) failure(error);
       else onError(error);
     } finally {
@@ -222,7 +228,7 @@
     if (!ready()) project.prepend(new Option('Выберите проект', ''));
     project.value = ready()?.id ?? '';
   }
-  function load(selected, fallback = true) {
+  function load(selected) {
     dismiss(false);
     message('Загружаем рабочий стол…');
     view.replaceChildren();
@@ -232,13 +238,13 @@
         return selected ? await request(api + '/select', 'POST', { project:selected }, signal) :
           await request(api, 'GET', undefined, signal);
       } catch (error) {
-        if (error.status !== 403 || !fallback || signal.aborted) throw error;
+        if (error.status !== 403 || signal.aborted) throw error;
         return request(api, 'GET', undefined, signal);
       }
     }, result => {
-        accept(result);
-        navigate(page);
-      }, null);
+      accept(result);
+      navigate(page);
+    });
   }
   project.onchange = () => load(project.value);
   $('logout').onclick = () => {
@@ -453,7 +459,9 @@
         const actions = box('actions', el('span', kindLabel(service.state),
           'badge' + (service.state === 'active' ? '' : ' muted')));
         if (service.pending) actions.append(el('span', 'Ожидает согласования', 'badge pending'));
-        if (service.waiting) actions.append(el('span', 'Ожидает подтверждения', 'badge pending'));
+        if (service.waiting) actions.append(el('span', service.state === 'paused' ?
+          'Ожидаем подтверждения отзыва' : 'Ожидает подтверждения', 'badge pending'));
+        else if (service.state === 'paused') actions.append(el('span', 'Отзыв подтверждён', 'badge'));
         if (service.state !== 'disabled') {
           const action = button('Настроить', trigger => wizard(trigger, available, service.id));
           action.dataset.action = 'manage';
@@ -558,6 +566,8 @@
       ]);
       setup.replaceChildren(trust);
       if (service.pending) setup.append(el('p', 'Владелец проекта ещё не согласовал изменение.', 'hint warning'));
+      if (service.state === 'draft' && !service.proven) setup.append(el('p',
+        'Попросите оператора выполнить проверку связи с адаптером. Затем обновите список сервисов.', 'hint warning'));
       if (service.waiting) {
         setup.append(el('p', 'Ожидаем подтверждение от сервиса. Изменения ещё не доставлены полностью.', 'hint warning'));
         if (service.state === 'paused') return;
