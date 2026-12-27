@@ -35,11 +35,11 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           sha256sum "target/debug/psina$ext" "target/debug/examples/lab-cert$ext" > binaries.sha256
           cat binaries.sha256
-          tar -cf "$RUNNER_TEMP/fixture.tar" binaries.sha256 "target/debug/psina$ext" "target/debug/examples/lab-cert$ext"
+          tar -cf fixture.tar binaries.sha256 "target/debug/psina$ext" "target/debug/examples/lab-cert$ext"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: T227-transient-${{ matrix.os }}
-          path: ${{ runner.temp }}/fixture.tar
+          path: fixture.tar
           retention-days: 1
           if-no-files-found: error
   duration:
@@ -65,10 +65,9 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: T227-transient-${{ matrix.os }}
-          path: ${{ runner.temp }}
       - name: Check both binaries and install locked dependencies
         run: |
-          tar -xf "$RUNNER_TEMP/fixture.tar"
+          tar -xf fixture.tar
           sha256sum --check binaries.sha256
           npm ci --no-audit --no-fund --ignore-scripts
           npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
