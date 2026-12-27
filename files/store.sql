@@ -70,6 +70,12 @@ CREATE TABLE files.deletions (
   deleted_at bigint NOT NULL,
   receipt uuid NOT NULL UNIQUE
 );
+-- Only previously catalogued opaque names may be retired by the operator.
+CREATE TABLE files.retired (
+  epoch bigint NOT NULL CHECK (epoch > 0),
+  storage_key uuid NOT NULL,
+  PRIMARY KEY(epoch,storage_key)
+);
 CREATE FUNCTION files.version_guard() RETURNS trigger LANGUAGE plpgsql
 SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN

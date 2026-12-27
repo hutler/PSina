@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {mkdir,readFile} from 'node:fs/promises';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {Client,Pool} from 'pg';
 import {withPostgres} from '../../scripts/lab-pg.mjs';
@@ -36,7 +36,11 @@ export async function withFiles(test) {
       const root = join(dir,'objects'), epochFile = join(dir,'epoch');
       await mkdir(root,{mode:0o700});
       await initialize({admin,root,epochFile});
-      return await test({pool,admin,root,epochFile,db});
+      const profile = {port:db.port,database:options.database,root,epochFile,passwordFile:join(dir,'service')};
+      const ownerProfile = {...profile,passwordFile:join(dir,'operator')};
+      await writeFile(profile.passwordFile,appSecret,{mode:0o600,flag:'wx'});
+      await writeFile(ownerProfile.passwordFile,ownerSecret,{mode:0o600,flag:'wx'});
+      return await test({pool,admin,root,epochFile,db,profile,ownerProfile});
     } finally {
       await pool.end();
       await admin.end();

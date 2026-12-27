@@ -1,6 +1,6 @@
 // Trusted operator process. Do not copy the restore fence with the database.
 import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from 'node:crypto';
-import {mkdir,readdir,rmdir,realpath} from 'node:fs/promises';
+import {mkdir,readdir,rmdir,realpath,unlink} from 'node:fs/promises';
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {Client,Pool} from 'pg';
@@ -124,6 +124,9 @@ export async function restore(c) {
       ON CONFLICT(singleton) DO UPDATE SET epoch=$2,verified=false`,[installation,epoch]);
     // Only the catalog tables are replaced. Preserve post-backup withdrawals
     // and deletion receipts even when they are absent from this snapshot.
+    if (control) await admin.query(`
+      INSERT INTO files.retired(epoch,storage_key) SELECT $1,storage_key
+      FROM files.versions WHERE purged_at IS NULL ON CONFLICT DO NOTHING`,[control.epoch]);
     await admin.query('TRUNCATE '+tables.map(table => 'files.'+table).join(','));
     for (const table of [...tables,...journals]) {
       const target = 'files.'+table;
@@ -180,6 +183,14 @@ export async function reconcile(c) {
       FROM files.deletions d WHERE d.version_id=v.id AND v.status <> 'deleted'`);
     need(!(await admin.query(`SELECT FROM files.shares s WHERE revoked_at IS NULL OR NOT EXISTS
       (SELECT FROM files.withdrawals w WHERE w.share_id=s.id)`)).rowCount,'withdrawal_missing');
+    // The operator supplied a replacement backup, not permission to recursively
+    // remove a directory. Only retire names in the previous trusted inventory.
+    const retired = await admin.query('SELECT * FROM files.retired WHERE epoch < $1',[epoch]);
+    for (const row of retired.rows) {
+      try { await unlink(await blobPath(c.root,Number(row.epoch),row.storage_key)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    await admin.query('DELETE FROM files.retired WHERE epoch < $1',[epoch]);
     await admin.query(`INSERT INTO files.events(action,actor,happened_at,policy_version)
       VALUES('reconcile','maintenance',$1,$2)`,[at,policy.version]);
     await admin.query('UPDATE files.control SET verified=true');

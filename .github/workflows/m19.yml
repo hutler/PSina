@@ -57,8 +57,15 @@ jobs:
             target/debug/.fingerprint
       - name: T193 isolated content inspection
         run: node tests/files/scanner.mjs
+      - name: T192 and T197 storage, quota, restore and cleanup
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/files/ci.mjs storage
       - name: T194 OIDC, mTLS and live decisions
+        if: always() && steps.build.outcome == 'success'
         run: node tests/files/ci.mjs rights
+      - name: T195 transfer and interruption boundaries
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/files/ci.mjs delivery
       - name: T196 file service in Chrome
         if: always() && steps.build.outcome == 'success'
         run: node tests/files/ci.mjs browser

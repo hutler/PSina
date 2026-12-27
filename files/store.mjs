@@ -79,16 +79,28 @@ function version(row) {
 
 // One bounded reservation, one pass over the body. A replay computes the same
 // digest without allocating a second file or reserving the bytes twice.
-async function receive(stream,size,handle,timeout) {
+async function receive(stream,size,handle,timeout,valid=()=>true) {
   const hash = createHash('sha256');
-  let received = 0, timer, complete = false;
+  let received = 0, complete = false;
   const iterator = stream[Symbol.asyncIterator]();
-  const expired = new Promise((_,reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error('unavailable'),{code:'unavailable'})),timeout);
-  });
+  const until = performance.now()+timeout;
+  // A fresh timer per read avoids retaining a reaction per tiny input chunk
+  // on one pending timeout promise for the entire upload.
+  async function next() {
+    const remaining = until-performance.now();
+    if (remaining <= 0) fail('unavailable');
+    let timer;
+    try {
+      const expired = new Promise((_,reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error('unavailable'),{code:'unavailable'})),remaining);
+      });
+      return await Promise.race([iterator.next(),expired]);
+    } finally { clearTimeout(timer); }
+  }
   try {
     for (;;) {
-      const {value,done} = await Promise.race([iterator.next(),expired]);
+      const {value,done} = await next();
+      if (!valid()) fail('unavailable');
       if (done) break;
       if (!(value instanceof Uint8Array)) fail('invalid_request');
       received += value.byteLength;
@@ -101,8 +113,10 @@ async function receive(stream,size,handle,timeout) {
     complete = true;
     return hash.digest('hex');
   } finally {
-    clearTimeout(timer);
-    if (!complete) Promise.resolve(iterator.return?.()).catch(() => {});
+    if (!complete) {
+      stream.destroy?.();
+      Promise.resolve(iterator.return?.()).catch(() => {});
+    }
   }
 }
 
@@ -289,7 +303,8 @@ export async function openStore({pool,root,epochFile,scan,now=Date.now,policy:ov
         if (!accepting(await locked(c,row.id))) fail('denied');
         handle = await open(await blobPath(root,e,row.storage_key),'wx',0o600);
       });
-      const digest = await receive(stream,size,handle,Math.max(1,Number(row.upload_until)-now()));
+      const digest = await receive(stream,size,handle,Math.max(1,Number(row.upload_until)-now()),
+        () => accepting(row));
       await handle.close();
       handle = null;
       await check();

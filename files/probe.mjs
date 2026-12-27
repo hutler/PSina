@@ -70,8 +70,9 @@ async function serve(configFile) {
           Object.keys(body).length !== 3 || raw.replace(/\s/g,'') !== JSON.stringify(body)) return reply(400);
       if (accepted || !timingSafeEqual(mac('request',body.nonce),Buffer.from(body.mac,'hex'))) return reply(403);
       accepted = true;
+      // Let the final TLS response flush before releasing the listener.
+      req.socket.once('close',() => server.close());
       reply(200,{nonce:body.nonce,mac:mac('response',body.nonce).toString('hex')});
-      server.close();
     } catch {
       if (!res.headersSent) reply(400);
       else res.destroy();
