@@ -44,6 +44,51 @@ function summarize(rows){
     secondsWithVolumeSample:rows.filter(r=>r.volumeSamples).length};
 }
 
+// Client-side concurrency is a proxy, not the listener's semaphore. One
+// request per new connection. Only count decisions, never browser logins.
+// Compare the previous 32 scheduled arrivals (640 ms) to the 32-slot cap.
+function pressure(samples,waits,start){
+  const decisions=samples.filter(s=>s.kind==='decision').sort((a,b)=>a.index-b.index);
+  const group=()=>({count:0,atLeast32:0,atLeast30:0,priorWrite:0,priorWriterLock:0,
+    priorBlocked:0,priorObserved:0,inFlight:[],ms:[]});
+  const groups={ok:group(),noResponse:group(),otherFailure:group()};
+  let ends=[],cursor=0;
+  for(const [index,s] of decisions.entries()){
+    const t=s.atMs;
+    valid(!index || t>=decisions[index-1].atMs,'samples');
+    ends=ends.filter(end=>end>t);
+    const g=s.ok?groups.ok:s.status===0?groups.noResponse:groups.otherFailure;
+    g.count++;
+    g.inFlight.push(ends.length);
+    g.ms.push(s.latencyMs);
+    if(ends.length>=30)g.atLeast30++;
+    if(ends.length>=32)g.atLeast32++;
+    while(cursor<waits.length && waits[cursor].at<start+t-640)cursor++;
+    let write=false,lock=false,blocked=false,observed=false;
+    for(let i=cursor;i<waits.length && waits[i].at<start+t;i++){
+      observed=true;
+      write||=!!waits[i].walwriteio;
+      lock||=!!waits[i].walwritelock;
+      blocked||=!!waits[i].waitingadapter;
+    }
+    if(observed)g.priorObserved++;
+    if(write)g.priorWrite++;
+    if(lock)g.priorWriterLock++;
+    if(blocked)g.priorBlocked++;
+    ends.push(t+s.latencyMs);
+  }
+  for(const g of Object.values(groups)){
+    const a=g.inFlight.sort((x,y)=>x-y);
+    g.median=a[Math.floor(a.length/2)]??null;
+    g.min=a[0]??null;
+    g.max=a.at(-1)??null;
+    g.p95Ms=p95(g.ms);
+    delete g.inFlight;
+    delete g.ms;
+  }
+  return groups;
+}
+
 export function verify(data,expected){
   const {report,run,wal,waits,samples,disk}=data;
   const {os,series,mode,commit}=expected,windows=os==='windows-2022';
@@ -207,6 +252,7 @@ export function verify(data,expected){
   if(windows)hot.add(hottest('volumeMs'));
   const worst=[...hot].map(b=>({second:b.second,nearby:window(b.second*ms,1000,2000)}));
   const summary={...expected,binary:core.binarySha256,settings:s,gaps,checkpoints,completed,overlap,
+    pressure:pressure(samples,waits,start),
     warm:summarize(bins.slice(0,300)),online:summarize(bins.slice(300)),all:summarize(bins),
     inCheckpoint:summarize(bins.filter(b=>b.checkpoint)),outside:summarize(bins.filter(b=>!b.checkpoint)),
     nearEdge:summarize(bins.filter(b=>b.edge)),errorSeconds:summarize(bins.filter(b=>b.errors)),episodes,
