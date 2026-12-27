@@ -63,6 +63,11 @@ async function auditSamples(dir,run){
   const starts=new Float64Array(115500).fill(-1);
   let errors=0,warmupErrors=0,falseAllows=0,leaks=0,lateStarts=0,completed=0,negative=0,used=0;
   const failures={};
+  // Bucket by scheduled start, consistently with the percentiles. Delayed
+  // responses can finish much later than the second to which they belong.
+  const seconds=Array.from({length:profile.duration},(_,i)=>({
+    second:profile.warmup+i,decisionErrors:0,loginErrors:0,peakDelayMs:0
+  }));
   const source=createReadStream(file(dir,'samples.ndjson',64),{encoding:'utf8'});
   const lines=createInterface({input:source,crlfDelay:Infinity});
   try{
@@ -106,18 +111,25 @@ async function auditSamples(dir,run){
       if(!warm){
         if(!expected)negative++;
         dispatch[used++]=Math.max(0,lag);
-        (access?decision:login)[index-300*rate]=latencyMs+Math.max(0,lag);
+        const delay=latencyMs+Math.max(0,lag);
+        (access?decision:login)[index-300*rate]=delay;
+        const bin=seconds[Math.floor(due/1000)-profile.warmup];
+        if(!ok)bin[access?'decisionErrors':'loginErrors']++;
+        bin.peakDelayMs=Math.max(bin.peakDelayMs,Math.ceil(delay));
       }
     }
   }finally{lines.close();source.destroy();}
   requireThat(used===99000 && negative===18000 &&
     starts.every((at,i)=>at>=0 && (!i || starts[i-1]<=at)));
-  return {decisionMs:distribution(decision),loginUpperMs:distribution(login),
+  const countErrors=s=>s.decisionErrors+s.loginErrors;
+  requireThat(seconds.reduce((n,s)=>n+countErrors(s),0)===errors);
+  const worst=seconds.sort((a,b)=>countErrors(b)-countErrors(a) || b.peakDelayMs-a.peakDelayMs)[0];
+  return {worst,measured:{decisionMs:distribution(decision),loginUpperMs:distribution(login),
     dispatchLagMs:distribution(dispatch),preparationMs:distribution(Float64Array.from(prep,s=>s.latencyMs)),
-    errors,warmupErrors,errorRate:errors/99000,falseAllows,leaks,negative,completed,lateStarts,failures};
+    errors,warmupErrors,errorRate:errors/99000,falseAllows,leaks,negative,completed,lateStarts,failures}};
 }
 
-function telemetry(dir,run,combined){
+function telemetry(dir,run,combined,worst){
   stage='telemetry';
   const queues=json(dir,'queues'),waits=json(dir,'waits',8);
   const first=queues[0],last=queues.at(-1);
@@ -129,6 +141,10 @@ function telemetry(dir,run,combined){
       (!i || (row.at>=queues[i-1].at && row.logins>=queues[i-1].logins)));
   }
   const detailed=waits[0]?.streamupdates!==undefined;
+  const from=run.start+worst.second*1000;
+  let previousTick=from;
+  const window={...worst,ticks:0,maxGapMs:0,peakLocked:0,peakBlocked:0,peakAgeMs:0};
+  if(detailed)Object.assign(window,{readerWaitTicks:0,walTicks:0,concurrentTicks:0});
   const pressure={ticks:0,blockedTicks:0,peakBlocked:0,peakAgeMs:0};
   if(detailed)Object.assign(pressure,{readerWaitTicks:0,walTicks:0,tupleTicks:0,
     xidTicks:0,advisoryTicks:0,ioTicks:0,streamUpdates:0});
@@ -139,6 +155,7 @@ function telemetry(dir,run,combined){
       Number.isInteger(row.adapterms) && Number.isInteger(row.filesms) &&
       row.files+row.adapter<=row.active && row.locked<=row.active && row.blockedbyadapter<=row.locked &&
       (combined || !row.files) && (!i || row.at>=waits[i-1].at));
+    requireThat((row.streamupdates!==undefined)===detailed);
     if(detailed){
       requireThat([row.tagged,row.runnable,row.io,row.lightweight,row.waitingadapter,
         row.walwait,row.xidwait,row.tuplewait,row.advisorywait,row.streamupdates,row.autoanalyzed].every(count) &&
@@ -149,6 +166,19 @@ function telemetry(dir,run,combined){
     // Sampled backend activity, never a request count or a lock duration.
     // Exclude warmup, initial snapshot and final revocation in both versions.
     if(row.at<run.start+300000 || row.at>=run.start+durationMs)continue;
+    if(row.at>=from && row.at<from+1000){
+      window.ticks++;
+      window.maxGapMs=Math.max(window.maxGapMs,row.at-previousTick);
+      previousTick=row.at;
+      window.peakLocked=Math.max(window.peakLocked,row.locked);
+      window.peakBlocked=Math.max(window.peakBlocked,row.blockedbyadapter);
+      window.peakAgeMs=Math.max(window.peakAgeMs,row.adapterms);
+      if(detailed){
+        if(row.waitingadapter)window.readerWaitTicks++;
+        if(row.walwait)window.walTicks++;
+        if(row.waitingadapter && row.walwait)window.concurrentTicks++;
+      }
+    }
     pressure.ticks++;
     if(row.blockedbyadapter)pressure.blockedTicks++;
     pressure.peakBlocked=Math.max(pressure.peakBlocked,row.blockedbyadapter);
@@ -191,6 +221,8 @@ function telemetry(dir,run,combined){
       matches(settings,{mode:i===4?'force_generic_plan':'auto',joins:['8','8','4','1','8','8'][i]});
     }
   }
+  window.maxGapMs=Math.max(window.maxGapMs,from+1000-previousTick);
+  pressure.worstSecond=window;
   return {queue:last,logins:last.logins-first.logins,pressure};
 }
 
@@ -324,8 +356,8 @@ async function verify(label,os,series,binary){
     run.elapsedMs>=durationMs && durationMs+run.drainMs>=run.elapsedMs &&
     Math.abs(run.stop-run.start-durationMs-run.drainMs)<1000);
   ids.add(run.runId);
-  const measured=await auditSamples(dir,run);
-  const {queue,logins,pressure}=telemetry(dir,run,combined);
+  const {measured,worst}=await auditSamples(dir,run);
+  const {queue,logins,pressure}=telemetry(dir,run,combined,worst);
   stage='summary';
   const {decisionMs,loginUpperMs,errors,warmupErrors,leaks,falseAllows,lateStarts,completed}=measured;
   const within=decisionMs.p95<=150 && decisionMs.p99<=500 && loginUpperMs.p95<=2000 &&

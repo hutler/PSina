@@ -77,11 +77,17 @@ try{
     waits[0].blockedbyadapter=waits[0].locked+1;
     return JSON.stringify(waits);
   },'telemetry');
+  negative(join(linux,'core/waits.json'),b=>{
+    const waits=JSON.parse(b);
+    if('streamupdates' in waits[0])delete waits[0].streamupdates;
+    else waits[1].streamupdates=0;
+    return JSON.stringify(waits);
+  },'telemetry');
   negative(join(combined,'combined/transfers.json'),b=>JSON.stringify(JSON.parse(b).slice(1)),'transfers');
   negative(join(combined,'activity/events.csv'),b=>b.subarray(0,b.lastIndexOf(10,b.length-2)),'activity');
   const result=verify();
   assert.deepEqual(result,baseline);
-  const summary={review,proof,conclusion:run.conclusion,negativeControls:6,...result.out};
+  const summary={review,proof,conclusion:run.conclusion,negativeControls:7,...result.out};
   writeFileSync(join(temp,'audit.json'),JSON.stringify(summary,null,2)+'\n',{flag:'wx'});
   assert.equal(run.conclusion,result.code===0?'success':'failure','workflow disagrees with measurements');
   if(result.code===2)console.log('::warning::Verified negative duration result. F22 remains blocked.');
