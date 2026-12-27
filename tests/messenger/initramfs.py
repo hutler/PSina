@@ -3,6 +3,8 @@ import gzip
 import os
 from pathlib import Path
 import stat
+import subprocess
+import io
 import tarfile
 import zipfile
 
@@ -28,6 +30,15 @@ def entry(path, mode, body=b""):
 with (root / "initrd.gz").open("ab") as stream:
     stream.write(bytes(-stream.tell() % 4))
     with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1) as out:
+        for deb in root.glob("*.deb"):
+            data = subprocess.check_output(["tar.exe", "-xOf", str(deb), "data.tar.xz"])
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r|xz") as libs:
+                for f in libs:
+                    name = f.name.split("/")[-1]
+                    if f.isfile() and name in ("libutil.so.1", "libanl.so.1"):
+                        entry("extra/" + name, stat.S_IFREG | 0o755, libs.extractfile(f).read())
+                    if f.isfile() and name.startswith("libstdc++.so.6."):
+                        entry("extra/libstdc++.so.6", stat.S_IFREG | 0o755, libs.extractfile(f).read())
         with tarfile.open(root / "python.tar.gz", "r|gz") as src:
             for f in src:
                 if f.isfile():

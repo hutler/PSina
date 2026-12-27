@@ -67,24 +67,24 @@ export async function withSynapse(ctx,element,test){
   if(!vm)child.stdin.write(JSON.stringify(config)+'\n');
   try{
     const deadline=Date.now()+(vm?180000:60000);
+    let up=false;
     while(Date.now()<deadline){
       if(child.exitCode!==null)break;
       try{
         const res=await call(base,'/_matrix/client/versions');
-        if(res.data.versions?.length) {
-          const account=await owner(base,shared);
-          const version=await api(base,'/_synapse/admin/v1/server_version',account.admin);
-          if(version.server_version!=='1.167.1')throw Error('synapse_version');
-          console.log('Synapse 1.167.1 ready');
-          return await test({base,...account});
-        }
+        if(res.data.versions?.length){up=true;break;}
       }catch(error){
         if(!error.cause?.code?.startsWith('ECONN') &&
           !(vm && (error.cause?.code==='UND_ERR_SOCKET'||error.name==='TimeoutError')))throw error;
       }
       await delay(250);
     }
-    throw Error('synapse_start');
+    if(!up)throw Error('synapse_start');
+    const account=await owner(base,shared);
+    const version=await api(base,'/_synapse/admin/v1/server_version',account.admin);
+    if(version.server_version!=='1.167.1')throw Error('synapse_version');
+    console.log('Synapse 1.167.1 ready');
+    return await test({base,...account});
   }catch(error){
     // Never print Synapse log lines, exception messages or request parameters.
     const hints=['CERTIFICATE_VERIFY_FAILED','ConfigError','ConnectionRefused','InvalidClaim',
@@ -96,6 +96,8 @@ export async function withSynapse(ctx,element,test){
       'Kernel panic','not found','cannot open','modprobe','stty','ip addr','python3.12','could not',
       'libstdc++','libgcc','libexpat','libcrypt','libz.so','Error loading','Failed to','qemu-system'];
     console.log(JSON.stringify({process:child.exitCode,diagnostics:hints.filter(h=>log.includes(h)),
+      libraries:[...log.matchAll(/\b(lib[\w.+-]{1,40}\.so[.\d]*): cannot open/g)].map(m=>m[1]).slice(-5),
+      modules:[...log.matchAll(/ModuleNotFoundError: No module named '([\w.]{1,40})'/g)].map(m=>m[1]).slice(-5),
       frames:[...log.matchAll(/([A-Za-z_]+\.py)", line (\d+)/g)].slice(-8).map(m=>m[1]+':'+m[2])}));
     throw error;
   }finally{

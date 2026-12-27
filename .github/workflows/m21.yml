@@ -84,7 +84,7 @@ jobs:
           foreach($file in Get-ChildItem messenger/*.mjs,tests/messenger/*.mjs){ node --check $file.FullName }
           New-Item -ItemType Directory "$env:RUNNER_TEMP/a21"
           $binary=if($IsWindows){'target/debug/psina.exe'}else{'target/debug/psina'}
-          $paths=Get-ChildItem $binary,messenger/*.mjs,tests/messenger/*,schemas/extensions/messenger.json,workspace/*.mjs,workspace/public/*,examples/oidc/client.mjs -File
+          $paths=Get-ChildItem $binary,messenger/*.mjs,tests/messenger/*,schemas/extensions/messenger.json,workspace/*.mjs,workspace/public/*,examples/oidc/client.mjs,examples/oidc/web.mjs -File
           $paths | ForEach-Object {
             $path=[IO.Path]::GetRelativePath($PWD.Path,$_.FullName).Replace('\','/')
             (Get-FileHash $_.FullName).Hash.ToLowerInvariant()+'  '+$path

@@ -30,7 +30,7 @@ export async function pilot(ctx,browser,server){
   const gate=await front({origin,element,base,key:pem(lab,'key'),cert:pem(lab,'cert'),
     observeLogout:(status,body)=>receipts.push({status,body})});
   const result={browser:browser.browserVersion,identity:{},sessions:{}};
-  const localPassword=random(),message=random();
+  const localPassword=random(),blockedPassword=random(),message=random();
   try{
     console.log('T212 protocol');
     result.protocol=await protocol(ctx,element);
@@ -47,7 +47,9 @@ export async function pilot(ctx,browser,server){
     await assert.rejects(op.provision({mxid:alice,claims:collision.claims,email:sharedAddress}),/conflict/);
     assert.equal((await api(base,userPath(alice),admin)).external_ids.length,0);
     const closedRoom=await api(base,'/_matrix/client/v3/createRoom',admin,{preset:'private_chat'});
-    const old=await password(base,alice,localPassword);
+    const old=await api(base,login,null,{type:'m.login.password',identifier:{type:'m.id.user',user:alice},
+      password:localPassword,refresh_token:true});
+    assert.ok(old.refresh_token);
     const room=await api(base,'/_matrix/client/v3/createRoom',old.access_token,{preset:'private_chat'});
     const roomPath='/_matrix/client/v3/rooms/'+encodeURIComponent(room.room_id);
     const event=await api(base,roomPath+'/send/m.room.message/'+randomUUID(),old.access_token,
@@ -77,6 +79,10 @@ export async function pilot(ctx,browser,server){
     assert.equal((await op.activate(link)).state,'active');
     await check(base,auth.access_token);
     await check(base,old.access_token);
+    const refresh=await call(base,'/_matrix/client/v3/refresh',null,{refresh_token:old.refresh_token});
+    assert.equal(refresh.status,401);
+    assert.equal(refresh.data.errcode,'M_UNKNOWN_TOKEN');
+    result.sessions.preLinkRefresh=refresh.status;
     const bypass=await exchange(origin+login,lab.ca,'POST',{'Content-Type':'application/json'},
       JSON.stringify({type:'m.login.password',identifier:{type:'m.id.user',user:alice},password:localPassword}));
     assert.equal(bypass.status,403);
@@ -84,6 +90,10 @@ export async function pilot(ctx,browser,server){
       const proof=await ctx.login(person);
       assert.equal((await op.provision({claims:proof.claims,mxid})).state,'active');
     }
+    // Model a local fallback credential that would be usable after rollback.
+    await api(base,userPath(bob),admin,{password:blockedPassword},'PUT');
+    const fallback=await password(base,bob,blockedPassword);
+    await api(base,'/_matrix/client/v3/logout',fallback.access_token,{});
     console.log('T213 Element SSO');
     const first=await signIn(anna,alice,{workspace:true});
     await history(first.accessToken);
@@ -133,11 +143,16 @@ export async function pilot(ctx,browser,server){
     console.log('T216 local recovery');
     const management=await emergency();
     assert.equal((await api(base,userPath(bob),management.access_token)).locked,true);
+    const localDenied=await call(base,login,null,{type:'m.login.password',
+      identifier:{type:'m.id.user',user:bob},password:blockedPassword});
+    assert.equal(localDenied.status,401);
+    assert.equal(localDenied.data.errcode,'M_USER_LOCKED');
     const restored=await password(base,alice,localPassword);
     await history(restored.access_token);
     assert.ok(!lab.logs().includes(message));
     assert.ok(!JSON.stringify(result).includes(message));
-    result.rollback={emergency:true,local:true,history:true,blocked:true,diagnosticMatches:0};
+    result.rollback={emergency:true,local:true,history:true,blocked:true,
+      localDenial:localDenied.data.errcode,diagnosticMatches:0};
     return result;
   }finally{await gate.close();db.close();}
 }

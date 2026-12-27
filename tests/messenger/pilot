@@ -11,5 +11,6 @@ ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 # No default route. The two endpoints on 10.0.2.2 reach the runner's loopback.
 export PYTHONPATH=/wheels
+export LD_LIBRARY_PATH=/python/lib:/extra
 export PYTHONDONTWRITEBYTECODE=1
 exec /python/bin/python3.12 -u /guest.py

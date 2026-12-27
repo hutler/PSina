@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '../../examples/oidc/client.mjs';
+import { startWeb } from '../../examples/oidc/web.mjs';
 import { access } from '../../scripts/access-lab.mjs';
 import { exchange, withAccounts } from '../../scripts/account-lab.mjs';
 import { api } from '../../scripts/api-lab.mjs';
@@ -148,5 +149,14 @@ async function setup(lab){
 }
 
 export async function withIdentity(test){
-  return withAccounts(async lab=>test(await setup(lab)),{oidc:true,stablePorts:true});
+  return withAccounts(async lab=>{
+    const ctx=await setup(lab);
+    // The independent proof client has no persistent application session.
+    // Use the reference RP to validate and acknowledge its signed logouts.
+    const pem=name=>readFileSync(join(lab.db.root,'tls',name+'.pem'));
+    const listener=await startWeb({issuer:lab.base,ca:lab.ca,cert:pem('cert'),key:pem('key'),
+      clientId:ctx.linkPair.client_id,clientSecret:ctx.linkPair.client_secret,
+      redirectUri:ctx.linkOrigin+'/callback'});
+    try{return await test(ctx);}finally{await listener.close();}
+  },{oidc:true,stablePorts:true});
 }
