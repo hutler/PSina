@@ -71,13 +71,15 @@ jobs:
           sha256sum --check binaries.sha256
           npm ci --no-audit --no-fund --ignore-scripts
           npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
-      - name: Measure 300 s warmup and 1800 s online on shared resources
+      - name: Measure parallel decisions for 300 s warmup and 1800 s online
         env:
           PSINA_SERIES: ${{ matrix.series }}
         run: |
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
           node tests/sdk/load/run.mjs --duration
-          sha256sum --check binaries.sha256
+      - name: Verify the original binaries even after a threshold violation
+        if: always() && !cancelled()
+        run: sha256sum --check binaries.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

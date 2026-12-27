@@ -2,10 +2,12 @@
 // and a fresh copy of the operator journal are behind the closed HTTPS gate.
 // The original operator journal is kept outside the restored state.
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {operator} from '../../messenger/operator.mjs';
 import {exchange} from '../../scripts/account-lab.mjs';
 import {api,call} from '../messenger/server.mjs';
@@ -14,13 +16,31 @@ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const who='/_matrix/client/v3/account/whoami';
 const login='/_matrix/client/v3/login';
 
-function verifyOrder(journal,order){
-  const record=journal.prepare(`SELECT r.* FROM matrix_revoke r JOIN matrix_link l
-    ON l.mxid=r.mxid AND l.job=r.id WHERE l.mxid=? AND r.confirmed IS NOT NULL`).get(order.mxid);
+const witness=fileURLToPath(new URL('./chat-witness.mjs',import.meta.url));
+async function verifyOrder(journal,binding,order,worker=witness){
   const samples=hash(JSON.stringify(order.tokens.map(t=>[t.access_token,t.refresh_token??null])));
-  if(!record || record.id!==order.id || record.reason!=='access_removed' ||
-    record.reason!==order.reason || record.samples!==samples || record.checked!==order.tokens.length)
-    throw Error('synapse_incomplete_history');
+  const digest=hash(JSON.stringify([binding,order.id,order.mxid,order.reason,samples,order.tokens.length]));
+  const nonce=randomUUID();
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(SystemRoot|windir)$/i.test(k)));
+  const files=[worker,journal,journal+'-wal',journal+'-shm'];
+  const unavailable=()=>Error('synapse_witness_unavailable');
+  return new Promise((ok,fail)=>{
+    const child=spawn(process.execPath,['--permission',...files.map(f=>'--allow-fs-read='+f),worker,journal],
+      {env,stdio:['pipe','pipe','ignore'],timeout:15000,windowsHide:true});
+    let reply='';
+    child.once('error',()=>fail(unavailable()));
+    child.stdin.on('error',()=>fail(unavailable()));
+    child.stdout.setEncoding('utf8').on('data',data=>{
+      reply+=data;
+      if(reply.length>128)child.kill();
+    });
+    child.once('close',code=>{
+      if(code===0 && reply==='confirmed '+nonce)return ok();
+      if(code===2 && reply==='denied '+nonce)return fail(Error('synapse_incomplete_history'));
+      fail(unavailable());
+    });
+    child.stdin.end(nonce+' '+digest);
+  });
 }
 
 export async function checkpointChat({server,lab,origin,devices,mxid,options}){
@@ -38,6 +58,8 @@ export async function checkpointChat({server,lab,origin,devices,mxid,options}){
   await history(admin);
   const at=performance.now();
   const file=join(lab.db.root,'operator-before.sqlite');
+  const journal=join(lab.db.root,'pilot-chat.sqlite');
+  const binding=hash(JSON.stringify([options.issuer,options.installation,'oidc-psina',options.clientId,'chat.test']));
   options.db.prepare('VACUUM INTO ?').run(file);
   const digest=hash(readFileSync(file));
   const restore=await server.snapshot();
@@ -69,11 +91,20 @@ export async function checkpointChat({server,lab,origin,devices,mxid,options}){
         devices.every(d=>stale.devices.some(row=>row.device_id===d.device)));
       const op=operator({...options,admin:rescue,db});
       assert.equal(op.status(mxid),null);
-      assert.throws(()=>verifyOrder(db,order),/synapse_incomplete_history/);
-      assert.throws(()=>verifyOrder(options.db,{...order,id:randomUUID()}),/synapse_incomplete_history/);
-      assert.throws(()=>verifyOrder(options.db,{...order,tokens:order.tokens.slice(1)}),/synapse_incomplete_history/);
-      await fenced();
-      verifyOrder(options.db,order);
+      async function refuse(request,reason=/synapse_incomplete_history/){
+        await assert.rejects(request,reason);
+        assert.equal(op.status(mxid),null);
+        await fenced();
+      }
+      await refuse(verifyOrder(journal,binding,order,witness+'.missing'),/synapse_witness_unavailable/);
+      await refuse(verifyOrder(journal+'.missing',binding,order),/synapse_witness_unavailable/);
+      await refuse(verifyOrder(file,binding,order));
+      await refuse(verifyOrder(journal,hash(binding),order));
+      await refuse(verifyOrder(journal,binding,{...order,id:randomUUID()}));
+      await refuse(verifyOrder(journal,binding,{...order,reason:'integration_off'}));
+      await refuse(verifyOrder(journal,binding,{...order,tokens:order.tokens.slice(1)}));
+      await refuse(verifyOrder(journal,binding,{...order,tokens:order.tokens.toReversed()}));
+      await verifyOrder(journal,binding,order);
       const replay=await op.revoke(order);
       assert.ok(replay.id===order.id && replay.state==='confirmed' && replay.checked===devices.length);
       assert.equal((await op.revoke(order)).confirmedAt,replay.confirmedAt);
@@ -94,6 +125,10 @@ export async function checkpointChat({server,lab,origin,devices,mxid,options}){
       assert.ok(reconcileMs<=3600000 && ageMs<=86400000);
       return {snapshotVerified:true,oldDevices:stale.total,orderReplayed:true,
         incompleteHistoryDenied:true,untrustedSamplesDenied:true,confirmedOnce:true,
+        witness:{separateProcess:true,readOnly:true,credentialsSent:false,
+          unavailableDenied:true,missingJournalDenied:true,wrongBindingDenied:true,
+          wrongOrderDenied:true,wrongReasonDenied:true,fencedRefusals:8,
+          independentHost:false,independentAccount:false},
         accessTokensRejected:order.tokens.length,refreshTokensRejected:order.tokens.filter(t=>t.refresh_token).length,
         devicesAfter:0,historyPreserved:true,gateFenced:true,ageMs,reconcileMs,
         scope:'isolated_synapse_sqlite',independentCustodian:false};

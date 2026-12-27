@@ -124,7 +124,7 @@ async function observe(db){
 // queues in both profiles, skipping a tick if the observer is still busy.
 async function contention(db){
   const {rows:[row]}=await db.admin.query(`WITH active AS MATERIALIZED (
-    SELECT pid,wait_event_type='Lock' AS locked,wait_event_type,
+    SELECT pid,wait_event_type='Lock' AS locked,wait_event_type,wait_event,
       application_name='psina-adapter' AS pool,
       CASE WHEN query LIKE 'SELECT psina.files_rpc(%' THEN 'files'
            WHEN query LIKE 'SELECT psina.adapter_rpc(%' THEN 'adapter' ELSE 'other' END AS rpc,
@@ -138,6 +138,13 @@ async function contention(db){
     count(*) FILTER(WHERE rpc='adapter' AND wait_event_type IS NULL)::int AS runnable,
     count(*) FILTER(WHERE rpc='adapter' AND wait_event_type='IO')::int AS io,
     count(*) FILTER(WHERE rpc='adapter' AND wait_event_type='LWLock')::int AS lightweight,
+    count(*) FILTER(WHERE rpc='adapter' AND locked)::int AS waitingadapter,
+    count(*) FILTER(WHERE wait_event LIKE 'WAL%')::int AS walwait,
+    count(*) FILTER(WHERE wait_event='transactionid')::int AS xidwait,
+    count(*) FILTER(WHERE wait_event='tuple')::int AS tuplewait,
+    count(*) FILTER(WHERE wait_event='advisory')::int AS advisorywait,
+    (SELECT n_tup_upd::int FROM pg_stat_user_tables
+      WHERE schemaname='psina' AND relname='adapter_streams') AS streamupdates,
     (SELECT coalesce(sum(autoanalyze_count),0)::int FROM pg_stat_user_tables
       WHERE schemaname='psina') AS autoanalyzed,
     coalesce(max(ms) FILTER(WHERE rpc='adapter'),0)::int AS adapterMs,
