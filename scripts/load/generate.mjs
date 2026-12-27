@@ -57,7 +57,7 @@ async function independent(t){
     /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x.address)),'separate_host_required');
 }
 // Same open-loop rates as the main profile. Only the local A22 harness may
-// supply the synchronized start callback for this short diagnostic.
+// supply the synchronized start callback, including in duration diagnostics.
 export const diagnostic=Object.freeze({...profiles.main,warmup:5,duration:20});
 export async function generate(c,onStart){
   const localRun=!!c.ticket;
@@ -163,7 +163,7 @@ export async function generate(c,onStart){
       }
     }finally{save(join(c.out,'preparation.json'),cold);}
   }
-  const p=pilot?diagnostic:profiles[mode],totalMs=(p.duration+p.warmup)*1000;
+  const p=pilot?(c.durationRun?profiles.hosted:diagnostic):profiles[mode],totalMs=(p.duration+p.warmup)*1000;
   const reserved=1+Math.ceil((p.duration+p.warmup)*p.logins/p.rotate);
   const recurring=scale.people-reserved;
   check(recurring/p.logins>=45,'insufficient_totp_accounts');

@@ -6,14 +6,18 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {cpus,totalmem,version} from 'node:os';
 import {join} from 'node:path';
 import {withAccounts} from '../../../scripts/account-lab.mjs';
-import {check,Failure,read,save,sha} from '../../../scripts/load/common.mjs';
+import {check,Failure,read,save,sha,profiles} from '../../../scripts/load/common.mjs';
 import {seed,census} from '../../../scripts/load/fixture.mjs';
-import {generate,diagnostic as profile} from '../../../scripts/load/generate.mjs';
+import {generate,diagnostic} from '../../../scripts/load/generate.mjs';
 import {withFiles} from '../../files/lab.mjs';
 import {prepareTransfers} from './files.mjs';
 
+const durationRun=process.argv[2]==='--duration';
+const series=durationRun?process.env.PSINA_SERIES:undefined;
+if(durationRun)check(['core','combined'].includes(series),'unknown_series');
+const profile=durationRun?profiles.hosted:diagnostic;
 const seconds=profile.duration+profile.warmup;
-const planner=process.argv[2]??'default';
+const planner=durationRun?'default':process.argv[2]??'default';
 check(process.argv.length<=3 && ['default','join4'].includes(planner),'unknown_planner');
 async function beforeMigration(db){
   // Only the disposable issuer's runtime role. No changes to the migrator,
@@ -27,17 +31,17 @@ async function beforeMigration(db){
   }finally{await runtime.end();}
 }
 const root=join(process.env.RUNNER_TEMP,'a22-load');
-const report={acceptance:false,diagnostic:true,thresholdsMet:false,planner,
+const report={acceptance:false,diagnostic:true,thresholdsMet:false,planner,series,durationRun,
   commit:process.env.GITHUB_SHA,arch:process.arch,os:process.platform,platform:version(),
   node:process.version,cpu:cpus().length,memoryBytes:totalmem(),separateGenerator:false,profile};
 
 async function prepareActivity(){
-  const child=fork(new URL('../../activity/load.mjs',import.meta.url),['--a22'],{
+  const child=fork(new URL('../../activity/load.mjs',import.meta.url),durationRun?['--a22','duration']:['--a22'],{
     silent:true,windowsHide:true,execArgv:[]});
   child.stdout.resume();
   child.stderr.resume();
   const done=once(child,'close').then(([code])=>code,()=>-1);
-  const timeout=setTimeout(()=>child.kill(),240000);
+  const timeout=setTimeout(()=>child.kill(),240000+seconds*1000);
   done.then(()=>clearTimeout(timeout));
   const tell=message=>{if(child.connected)child.send(message,()=>{});};
   try{
@@ -107,7 +111,8 @@ function evaluate(out,runId,hash){
 
 async function observe(db){
   const {rows:[row]}=await db.admin.query(`SELECT
-    (SELECT count(*)::int FROM psina.auth_events WHERE action='login') AS logins,
+    (SELECT count(*)::int FROM psina.auth_events WHERE action='login'
+       AND actor_id ~ '^person[0-9]+$') AS logins,
     (SELECT count(*)::int FROM psina.adapter_streams WHERE last_ack<sequence) AS pending,
     (SELECT count(*)::int FROM psina.logout_queue WHERE ack_at IS NULL) AS logout,
     (SELECT round(extract(epoch FROM ack_at-queued_at)*1000)::int FROM psina.adapter_events
@@ -206,7 +211,7 @@ async function measure(name,lab,files){
     telemetry=telemetry.then(async()=>queues.push(await observe(db))).catch(()=>{telemetryError=true;});
   },2000);
   try{
-    await generate({out,mode:'a22',ticket,ca:lab.caFile,clientCert,clientKey},({clock})=>{
+    await generate({out,mode:'a22',durationRun,ticket,ca:lab.caFile,clientCert,clientKey},({clock})=>{
       started=true;
       if(combined){
         activity.start();
@@ -239,13 +244,12 @@ async function measure(name,lab,files){
     thresholdsMet:stats.thresholdsMet && end.delivery!==null && end.delivery<=60000};
   report[name]=core;
   save(join(out,'report.json'),core);
-  check(sha(readFileSync(lab.service))===hash && !telemetryError && !exposed && !end.pending && !end.logout &&
+  const validCore=sha(readFileSync(lab.service))===hash && !telemetryError && !exposed && !end.pending && !end.logout &&
     end.delivery!==null && stats.revoked && !stats.errors && !stats.warmupErrors && !stats.lateStarts &&
-    !stats.oidcErrors && !stats.falseAllows && !stats.leaks && logins===stats.completed+1,'invalid_core_result');
+    !stats.oidcErrors && !stats.falseAllows && !stats.leaks && logins===stats.completed+1;
   if(combined){
     const result=await transferResult;
-    if(result.failed)throw result.failed;
-    report.files=result;
+    if(!result.failed)report.files=result;
     const feed=read(join(root,'activity','report.json'));
     report.activity=feed;
     const {warm,online,offline}=feed.phases;
@@ -254,15 +258,17 @@ async function measure(name,lab,files){
       online.requests===online.visible && online.requests===online.events && offline.events===20 &&
       feed.recovery.verifiedMs<=60000,'activity_result');
     const coreStart=stats.start+profile.warmup*1000;
+    if(result.failed)throw result.failed;
     report.overlap={filesStartSkewMs:result.start-stats.start,activityStartSkewMs:warm.wallStart-stats.start,
       onlineStartSkewMs:online.wallStart-coreStart};
     check(Object.values(report.overlap).every(value=>Math.abs(value)<1000),'unmatched_windows');
     report.activityTimely=[warm,online,offline].every(phase=>phase.timely);
   }
+  check(validCore,'invalid_core_result');
 }
 
 mkdirSync(root,{recursive:true});
-for(const name of ['core','combined']){
+for(const name of durationRun?[series]:['core','combined']){
   try{
     if(name==='core')await withAccounts(lab=>measure(name,lab),{oidc:true,adapters:true,stablePorts:true,beforeMigration});
     else await withFiles(ctx=>measure(name,ctx.lab,ctx),{beforeMigration});
@@ -273,7 +279,11 @@ for(const name of ['core','combined']){
       frames:[...String(error.stack).matchAll(/([a-z-]+\.mjs):(\d+):/g)].slice(0,8).map(m=>m[1]+':'+m[2])};
   }
 }
-if(!report.failures && report.core.binarySha256===report.combined.binarySha256){
+if(durationRun){
+  report.thresholdsMet=!report.failures && report[series].thresholdsMet &&
+    (series==='core' || report.activityTimely);
+  if(!report.thresholdsMet)process.exitCode=1;
+}else if(!report.failures && report.core.binarySha256===report.combined.binarySha256){
   const a=report.core,b=report.combined;
   report.deltaMs={decisionP95:b.decisionMs.p95-a.decisionMs.p95,decisionP99:b.decisionMs.p99-a.decisionMs.p99,
     loginP95:b.loginUpperMs.p95-a.loginUpperMs.p95};

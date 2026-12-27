@@ -2,7 +2,7 @@ import {request} from 'node:https';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {join} from 'node:path';
-import {exchange} from '../../../scripts/account-lab.mjs';
+import {exchange,totp} from '../../../scripts/account-lab.mjs';
 import {check,sha,save} from '../../../scripts/load/common.mjs';
 import {largePNG} from '../../files/fixtures.mjs';
 
@@ -46,8 +46,8 @@ async function login(ctx,person){
 
 export async function prepareTransfers(ctx,out,profile){
   const {people,origin}=ctx;
-  const writer=await login(ctx,people.anna);
-  const reader=await login(ctx,people.ilya);
+  let writer=await login(ctx,people.anna);
+  let reader=await login(ctx,people.ilya);
   const other=await login(ctx,people.vera);
   const png=largePNG(size),digest=sha(png);
   async function mutate(path,content,status,extra={}){
@@ -84,10 +84,19 @@ export async function prepareTransfers(ctx,out,profile){
   return async function transfer(clock){
     const start=Date.now();
     const jobs=[];
+    let renewals=0,renewalErrors=0;
     for(let i=0;i<count;i++){
       const due=clock+i*1000;
       while(due>performance.now())await delay(Math.max(1,due-performance.now()));
       jobs.push(read(i,clock));
+      // Re-enter via the real OIDC client before the five-minute lifetime
+      // expires. Do not pause the open-loop schedule, retry or backfill reads.
+      if(i && i%180===0){
+        jobs.push(login(ctx,people.ilya).then(headers=>{
+          reader=headers;
+          renewals++;
+        },()=>{renewalErrors++;}));
+      }
     }
     await Promise.all(jobs);
     while(clock+count*1000>performance.now())await delay(Math.max(1,clock+count*1000-performance.now()));
@@ -96,18 +105,29 @@ export async function prepareTransfers(ctx,out,profile){
     const times=measured.map(s=>s.elapsedMs+Math.max(0,s.lagMs)).sort((a,b)=>a-b);
     const report={start,profile:{preparedVersions:1,versionBytes:size,transfersPerSecond:1,
       policy:ctx.store.policy},confirmedChecks:end.checks-before.checks,maxCheckMs:end.maxCheckMs,
-      interrupted:end.interrupted-before.interrupted,requests:measured.length,
+      interrupted:end.interrupted-before.interrupted,requests:measured.length,renewals,renewalErrors,
       verifiedBytes:measured.filter(s=>s.ok).length*size,
       errors:samples.filter(s=>!s.ok).length,otherDenied:true,revokedDenied:false,
       lateStarts:samples.filter(s=>s.lagMs>=1000).length,
       p95Ms:times[Math.ceil(times.length*.95)-1]};
     save(join(out,'transfers.json'),samples.sort((a,b)=>a.index-b.index));
     try{
+      if(count>=180){
+        // Revocation is a privileged operation. Obtain a fresh local MFA
+        // session after the window, without extending the uploader's old one.
+        const {login:name,password,seed}=people.anna;
+        const client=ctx.lab.client(name);
+        const reauth=await client.post('login',{login:name,password,code:totp(seed)});
+        check(reauth.status===200,'files_fresh_mfa');
+        writer=await login(ctx,{...people.anna,client});
+        report.freshMfa=true;
+      }
       await mutate(path+'/revoke',{},200);
       await deny(reader);
       report.revokedDenied=true;
     }finally{save(join(out,'files.json'),report);}
-    check(!report.errors && !report.interrupted && !report.lateStarts &&
+    check(!renewalErrors && renewals===Math.floor((count-1)/180) &&
+      !report.errors && !report.interrupted && !report.lateStarts &&
       report.confirmedChecks>=count*2 && report.verifiedBytes===size*profile.duration,'file_transfer');
     return report;
   };
