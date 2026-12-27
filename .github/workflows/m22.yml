@@ -58,11 +58,34 @@ jobs:
             target/debug/build
             target/debug/deps
             target/debug/.fingerprint
+      - name: T222 pack and install offline with an empty cache
+        run: |
+          node scripts/m22/pack.mjs
+          (cd target/m22/stage && npm pack --ignore-scripts --offline --silent --pack-destination ..)
+          tarball="$PWD/target/m22/psina-extensions-1.0.0.tgz"
+          sha256sum target/m22/*.tgz > "$RUNNER_TEMP/a22/sdk.sha256"
+          mkdir "$RUNNER_TEMP/integrator"
+          cd "$RUNNER_TEMP/integrator"
+          echo '{"private":true,"type":"module"}' > package.json
+          npm install --ignore-scripts --offline --no-fund --no-audit --cache "$RUNNER_TEMP/empty-cache" "$tarball"
+          cd node_modules/@psina/extensions
+          node contract/verify.mjs
+          node cli.mjs vendor/schemas/extensions/wiki.json
+          node --test test/*.test.mjs
+      - name: T223 independent conformance profiles and negative controls
+        run: |
+          cd "$RUNNER_TEMP/integrator/node_modules/@psina/extensions"
+          node --test conformance/*.test.mjs
+          for profiles in login login,managed,events,widget; do
+            node conformance/cli.mjs --profiles "$profiles" -- node example/probe.mjs | tee "$RUNNER_TEMP/a22/$profiles.json"
+          done
       - name: Evidence
         run: |
           binary=target/debug/psina
           if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
-          sha256sum "$binary" sdk/contract/* tests/sdk/* schemas/*/* activity/*.mjs workspace/public/* > "$RUNNER_TEMP/a22/inputs.txt"
+          sha256sum "$binary" $(git ls-files sdk tests/sdk scripts/m22 schemas activity workspace/public) > "$RUNNER_TEMP/a22/inputs.txt"
+          sha256sum -c "$RUNNER_TEMP/a22/inputs.txt" --quiet
+          git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: A22-${{ matrix.os }}

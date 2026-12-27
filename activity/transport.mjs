@@ -166,6 +166,9 @@ export function remoteSource({origin,binding:config,cert,key:privateKey,ca,serve
     return post('ack',{id:chunk.id,receipt});
   }
   return {binding,pull,resolve:access,close:()=>agent.destroy(),
-    path(event){return binding.source==='files'?'/shares/'+event.object_id:null;},
+    path(event){
+      if(binding.source==='wiki')return '/activity/'+event.object_id;
+      return binding.source==='files'?'/shares/'+event.object_id:null;
+    },
     view(input){return access({...input,operation:'view',events:[input.event]});}};
 }

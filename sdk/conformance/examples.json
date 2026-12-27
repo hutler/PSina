@@ -1,0 +1,50 @@
+{
+  "schema_major": 1,
+  "target": {
+    "principal_id": "anna",
+    "local_id": "anna",
+    "project_id": "tide",
+    "object_type": "article",
+    "object_id": "intro",
+    "operation": "article.read"
+  },
+  "denied_target": {
+    "principal_id": "anna",
+    "local_id": "anna",
+    "project_id": "north",
+    "object_type": "article",
+    "object_id": "intro",
+    "operation": "article.read"
+  },
+  "event": {
+    "schema_major": 1,
+    "event_id": "event-1",
+    "installation_id": "wiki-one",
+    "project_id": "tide",
+    "stream_id": "first",
+    "sequence": 1,
+    "object_type": "article",
+    "object_id": "intro",
+    "object_version": 1,
+    "kind": "article.updated",
+    "occurred_at": "2026-12-01T00:00:00.000Z"
+  },
+  "widget": {
+    "template": "recent-items",
+    "items": [
+      {
+        "id": "intro",
+        "title": "Студия"
+      }
+    ]
+  },
+  "rejected_widget": {
+    "template": "recent-items",
+    "items": [
+      {
+        "id": "intro",
+        "title": "<script>demo</script>"
+      }
+    ]
+  }
+}
