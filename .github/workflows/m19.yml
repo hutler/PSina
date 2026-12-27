@@ -31,8 +31,32 @@ jobs:
           echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
           npm ci --no-audit --no-fund --ignore-scripts
           npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          rustup component add clippy rustfmt
+          rustc -Vv
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --quiet --bin psina --example lab-cert
       - name: T193 isolated content inspection
         run: node tests/files/scanner.mjs
+      - name: T194 OIDC, mTLS and live decisions
+        run: node tests/files/ci.mjs rights
+      - name: Formatting and lint
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --bin psina -- -D warnings
+          git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

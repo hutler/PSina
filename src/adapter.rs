@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, Config};
 
-// One pool per adapter listener. Only the single-statement "check" RPC may
+// One pool per adapter listener. Only single-statement decision RPCs may
 // reuse these sessions. No login, receipt or operator SQL ever runs on them.
 pub struct AdapterDb {
     config: Config,
@@ -40,10 +40,11 @@ pub async fn dispatch(
     let mut hash = None;
     let machine = body["action"] == "machine";
     let receipt = body["action"] == "machine-result";
+    let files = body["action"] == "files-check";
     if machine {
         body = crate::proof::verify(id, body)?;
     }
-    if !machine && body["action"] == "check" {
+    if !machine && (body["action"] == "check" || files) {
         let token = body
             .as_object_mut()
             .ok_or(())?
@@ -65,7 +66,14 @@ pub async fn dispatch(
         _ => database::open(&db.config).await.map_err(|_| ())?,
     };
     let json = body.to_string();
-    let row = if machine
+    let row = if files {
+        client
+            .query_one(
+                "SELECT psina.files_rpc($1,$2,$3::text::jsonb,$4)::text",
+                &[&id, &fingerprint, &json, &hash],
+            )
+            .await
+    } else if machine
         && body["action"]
             .as_str()
             .is_some_and(|a| a.starts_with("agent/"))
