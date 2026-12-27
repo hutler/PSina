@@ -65,8 +65,8 @@ async function auditSamples(dir,run){
   const failures={};
   // Bucket by scheduled start, consistently with the percentiles. Delayed
   // responses can finish much later than the second to which they belong.
-  const seconds=Array.from({length:profile.duration},(_,i)=>({
-    second:profile.warmup+i,decisionErrors:0,loginErrors:0,peakDelayMs:0
+  const seconds=Array.from({length:total},(_,i)=>({
+    second:i,decisionErrors:0,loginErrors:0,peakDelayMs:0
   }));
   const source=createReadStream(file(dir,'samples.ndjson',64),{encoding:'utf8'});
   const lines=createInterface({input:source,crlfDelay:Infinity});
@@ -108,25 +108,53 @@ async function auditSamples(dir,run){
         bin.last=Math.max(bin.last,index);
         bin.peakBusy=Math.max(bin.peakBusy,busy);
       }
+      const delay=latencyMs+Math.max(0,lag);
+      const bin=seconds[Math.floor(due/1000)];
+      if(!ok)bin[access?'decisionErrors':'loginErrors']++;
+      bin.peakDelayMs=Math.max(bin.peakDelayMs,Math.ceil(delay));
       if(!warm){
         if(!expected)negative++;
         dispatch[used++]=Math.max(0,lag);
-        const delay=latencyMs+Math.max(0,lag);
         (access?decision:login)[index-300*rate]=delay;
-        const bin=seconds[Math.floor(due/1000)-profile.warmup];
-        if(!ok)bin[access?'decisionErrors':'loginErrors']++;
-        bin.peakDelayMs=Math.max(bin.peakDelayMs,Math.ceil(delay));
       }
     }
   }finally{lines.close();source.destroy();}
   requireThat(used===99000 && negative===18000 &&
     starts.every((at,i)=>at>=0 && (!i || starts[i-1]<=at)));
   const countErrors=s=>s.decisionErrors+s.loginErrors;
-  requireThat(seconds.reduce((n,s)=>n+countErrors(s),0)===errors);
-  const worst=seconds.sort((a,b)=>countErrors(b)-countErrors(a) || b.peakDelayMs-a.peakDelayMs)[0];
+  const select=(bins,n)=>{
+    requireThat(bins.reduce((sum,s)=>sum+countErrors(s),0)===n);
+    return bins.sort((a,b)=>countErrors(b)-countErrors(a) || b.peakDelayMs-a.peakDelayMs)[0];
+  };
+  const worst={warmup:select(seconds.slice(0,profile.warmup),warmupErrors),
+    measured:select(seconds.slice(profile.warmup),errors)};
   return {worst,measured:{decisionMs:distribution(decision),loginUpperMs:distribution(login),
     dispatchLagMs:distribution(dispatch),preparationMs:distribution(Float64Array.from(prep,s=>s.latencyMs)),
     errors,warmupErrors,errorRate:errors/99000,falseAllows,leaks,negative,completed,lateStarts,failures}};
+}
+
+function secondWindow(start,worst,waits,detailed){
+  const from=start+worst.second*1000;
+  let previousTick=from;
+  const window={...worst,ticks:0,maxGapMs:0,peakLocked:0,peakBlocked:0,peakAgeMs:0};
+  if(detailed)Object.assign(window,{readerWaitTicks:0,walTicks:0,concurrentTicks:0});
+  for(const row of waits){
+    if(row.at>=from && row.at<from+1000){
+      window.ticks++;
+      window.maxGapMs=Math.max(window.maxGapMs,row.at-previousTick);
+      previousTick=row.at;
+      window.peakLocked=Math.max(window.peakLocked,row.locked);
+      window.peakBlocked=Math.max(window.peakBlocked,row.blockedbyadapter);
+      window.peakAgeMs=Math.max(window.peakAgeMs,row.adapterms);
+      if(detailed){
+        if(row.waitingadapter)window.readerWaitTicks++;
+        if(row.walwait)window.walTicks++;
+        if(row.waitingadapter && row.walwait)window.concurrentTicks++;
+      }
+    }
+  }
+  window.maxGapMs=Math.max(window.maxGapMs,from+1000-previousTick);
+  return window;
 }
 
 function telemetry(dir,run,combined,worst){
@@ -141,10 +169,6 @@ function telemetry(dir,run,combined,worst){
       (!i || (row.at>=queues[i-1].at && row.logins>=queues[i-1].logins)));
   }
   const detailed=waits[0]?.streamupdates!==undefined;
-  const from=run.start+worst.second*1000;
-  let previousTick=from;
-  const window={...worst,ticks:0,maxGapMs:0,peakLocked:0,peakBlocked:0,peakAgeMs:0};
-  if(detailed)Object.assign(window,{readerWaitTicks:0,walTicks:0,concurrentTicks:0});
   const pressure={ticks:0,blockedTicks:0,peakBlocked:0,peakAgeMs:0};
   if(detailed)Object.assign(pressure,{readerWaitTicks:0,walTicks:0,tupleTicks:0,
     xidTicks:0,advisoryTicks:0,ioTicks:0,streamUpdates:0});
@@ -166,19 +190,6 @@ function telemetry(dir,run,combined,worst){
     // Sampled backend activity, never a request count or a lock duration.
     // Exclude warmup, initial snapshot and final revocation in both versions.
     if(row.at<run.start+300000 || row.at>=run.start+durationMs)continue;
-    if(row.at>=from && row.at<from+1000){
-      window.ticks++;
-      window.maxGapMs=Math.max(window.maxGapMs,row.at-previousTick);
-      previousTick=row.at;
-      window.peakLocked=Math.max(window.peakLocked,row.locked);
-      window.peakBlocked=Math.max(window.peakBlocked,row.blockedbyadapter);
-      window.peakAgeMs=Math.max(window.peakAgeMs,row.adapterms);
-      if(detailed){
-        if(row.waitingadapter)window.readerWaitTicks++;
-        if(row.walwait)window.walTicks++;
-        if(row.waitingadapter && row.walwait)window.concurrentTicks++;
-      }
-    }
     pressure.ticks++;
     if(row.blockedbyadapter)pressure.blockedTicks++;
     pressure.peakBlocked=Math.max(pressure.peakBlocked,row.blockedbyadapter);
@@ -221,8 +232,8 @@ function telemetry(dir,run,combined,worst){
       matches(settings,{mode:i===4?'force_generic_plan':'auto',joins:['8','8','4','1','8','8'][i]});
     }
   }
-  window.maxGapMs=Math.max(window.maxGapMs,from+1000-previousTick);
-  pressure.worstSecond=window;
+  pressure.worstSecond=secondWindow(run.start,worst.measured,waits,detailed);
+  pressure.worstWarmupSecond=secondWindow(run.start,worst.warmup,waits,detailed);
   return {queue:last,logins:last.logins-first.logins,pressure};
 }
 
