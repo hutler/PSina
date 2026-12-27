@@ -23,6 +23,17 @@ LANGUAGE sql STABLE STRICT SET search_path=pg_catalog,pg_temp AS $$
     )
 $$;
 
+-- Recheck time-limited membership even if no row changed at expiry.
+CREATE FUNCTION psina.extension_token_allowed(verifier bytea) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT EXISTS (SELECT FROM psina.oidc_grants g
+        LEFT JOIN psina.extension_trust t ON t.client_id=g.client_id
+        WHERE g.access_hash=$1 AND g.revoked_at IS NULL
+          AND (t.client_id IS NULL OR psina.extension_member(t.installation_id,g.principal_id)))
+$$;
+REVOKE ALL ON FUNCTION psina.extension_token_allowed(bytea) FROM PUBLIC,psina_auditor,psina_dispatch;
+GRANT EXECUTE ON FUNCTION psina.extension_token_allowed(bytea) TO psina_app;
+
 -- Both authorization and redemption must still be in the same live audience.
 -- The session and OIDC client are independently locked and validated by 012.
 CREATE FUNCTION psina.extension_login() RETURNS trigger
@@ -72,7 +83,9 @@ CREATE TRIGGER extension_membership_end AFTER UPDATE OF status,starts_at,ends_at
     EXECUTE FUNCTION psina.extension_membership_end();
 
 -- Check a service's current revision and approved subset, not the historical
--- union used by the profile FK. Unsupported precision cannot be approximated.
+-- union used by the profile FK. A declared exact target with NULL local_role
+-- reaches 018's "unsupported" result. It cannot satisfy grant_live's
+-- equality on the non-null grant role. Unknown targets never reach planning.
 CREATE FUNCTION psina.extension_target(inst text,project text,kind text,object_key text,op text)
 RETURNS boolean LANGUAGE sql STABLE STRICT SET search_path=pg_catalog,pg_temp AS $$
     SELECT EXISTS (
@@ -86,7 +99,7 @@ RETURNS boolean LANGUAGE sql STABLE STRICT SET search_path=pg_catalog,pg_temp AS
         JOIN psina.oidc_clients c ON c.client_id=e.client_id AND c.enabled AND c.kind='web'
         JOIN psina.access_targets a ON a.installation_id=i.id AND a.project_id=e.project_id
         WHERE i.id=$1 AND e.project_id=$2 AND e.state='active' AND a.object_type=$3
-          AND a.object_id=$4 AND a.operation=$5 AND a.local_role IS NOT NULL
+          AND a.object_id=$4 AND a.operation=$5
           AND a.operation=ANY(e.permissions) AND psina.revision_operation(e.product,e.revision,$3,$5)
     )
 $$;
@@ -316,6 +329,15 @@ BEGIN
     UPDATE psina.access_requests SET version=version+1,
         status=CASE WHEN status IN ('draft','review') THEN 'cancelled' ELSE 'revoking' END
         WHERE installation_id=NEW.installation_id AND status IN ('draft','review','applying','confirmed','unknown');
+    -- 019 creates a distinct direct interval for each receipt. Close only
+    -- the intervals owned by this installation, never a shared team basis.
+    UPDATE psina.memberships m SET status='revoked',version=m.version+1
+        WHERE m.basis='direct' AND m.status='active' AND EXISTS (
+            SELECT FROM psina.access_grants g JOIN psina.access_requests a ON a.id=g.request_id
+            WHERE g.membership_id=m.id AND a.installation_id=NEW.installation_id
+              AND a.status='revoking')
+          AND NOT EXISTS (SELECT FROM psina.access_grants other
+              WHERE other.membership_id=m.id AND other.revoked_at IS NULL);
     PERFORM psina.queue_adapter(NEW.installation_id,
         CASE WHEN NEW.state='active' THEN 'extension_policy' ELSE 'extension_pause' END);
     RETURN NULL;

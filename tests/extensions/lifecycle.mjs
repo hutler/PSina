@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '../../examples/oidc/client.mjs';
 import { access } from '../../scripts/access-lab.mjs';
@@ -186,6 +187,8 @@ async function connect(ctx, probe, installation, channel) {
     assert.match(plan_digest, /^[0-9a-f]{64}$/);
     const apply = { ...proposed, plan_digest, ...key() };
     if (state === 'active') {
+      const badDigest = await admin(path('apply'), { ...apply, plan_digest: '0'.repeat(64), ...key() }, 409);
+      assert.equal(badDigest.reason, 'stale_version');
       const pending = await admin(path('apply'), apply, 202);
       assert.equal(pending.state, 'pending');
       const retry = cli('apply', installation, apply, 7);
@@ -198,8 +201,11 @@ async function connect(ctx, probe, installation, channel) {
       await lead(path('apply'), { ...apply, ...key() });
       const stale = await admin(path('apply'), { ...apply, ...key() }, 409);
       assert.equal(stale.reason, 'stale_version');
-      const { rows } = await lab.db.migrator.query(
-        'SELECT actor_id FROM psina.extension_history WHERE request_id=$1', [pending.request_id]);
+      const { rows } = await lab.db.migrator.query(`
+        SELECT h.actor_id FROM psina.extension_history h JOIN psina.extension_receipts r USING(request_id)
+        JOIN psina.extension_outbox o USING(request_id)
+        WHERE h.request_id=$1 AND h.actor_id=r.actor_id AND r.idempotency_key=$2`,
+        [pending.request_id, apply.idempotency_key]);
       assert.deepEqual(rows, [{ actor_id: product.id }]);
     } else if (state === 'verified') {
       assert.equal(cli('plan', installation, proposed).data.plan_digest, plan_digest);
@@ -231,6 +237,7 @@ async function connect(ctx, probe, installation, channel) {
   await client.denied(ctx.artist);
   if (channel) {
     await wire('probe', {}, 403, peer(lab, 'd'));
+    await admin(path('plan'), { state: 'verified', expected_version: 1, audience: 'team', permissions }, 403);
     assert.equal((await wire('probe')).ok, true);
   }
   stage = installation + '/verified';
@@ -261,10 +268,10 @@ async function link(ctx, site) {
   return result.link_id;
 }
 
-async function requestArticle(ctx, site) {
+async function requestArticle(ctx, site, target = article) {
   const { owner, artist, product } = ctx;
   const profile = randomUUID();
-  const rules = [{ ...article, product: 'studio.wiki', installation_id: site.installation, days: 2 }];
+  const rules = [{ ...target, product: 'studio.wiki', installation_id: site.installation, days: 2 }];
   const { version } = await access(owner, 'publish', { project, profile, expected: 0, rules });
   const expires = new Date(Date.now() + 86400000).toISOString();
   const batch = await access(owner, 'draft', { project, profile, version, subject: artist.id, teams: [], expires });
@@ -272,6 +279,7 @@ async function requestArticle(ctx, site) {
   let [row] = batch.requests;
   for (const [actor, action] of [[owner, 'submit'], [owner, 'lead'], [product, 'owner']]) {
     row = await access(actor, action, { id: row.id, expected: row.version });
+    if (row.status === 'unsupported') break;
   }
   return row;
 }
@@ -300,15 +308,15 @@ export function withExtension(ctx, installation, name, test) {
   return withProbe(ctx.lab, params, async probe => test(await connect(ctx, probe, installation, channel)));
 }
 
-async function verifyLogout(ctx, site, token) {
+async function verifyLogout(ctx, site, token, state = 'paused') {
   await assert.rejects(site.rp.userinfo(token));
   for (let i = 0; i < 120; i++) {
-    if (site.probe.state.logouts.length) {
+    if (site.probe.state.logouts.length && !(await site.status(state, 4)).waiting) {
       const result = await site.rp.verifyLogout(site.probe.state.logouts[0]);
       assert.equal(result.sub, ctx.artist.id);
       return;
     }
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await sleep(100);
   }
   throw Error('Back-channel logout timeout');
 }
@@ -326,8 +334,17 @@ async function loginOnly(ctx) {
         NOT EXISTS(SELECT FROM psina.access_targets a WHERE a.installation_id=t.installation_id) AS no_rights
       FROM psina.extension_trust t WHERE installation_id=$1`, [chat.installation]);
     assert.deepEqual(rows, [{ unbound: true, no_adapter: true, no_rights: true }]);
-    assert.equal((await chat.transition('paused', 3)).waiting, false);
+    // A redirect is not an acknowledgement, even for an installation without a stream.
+    chat.probe.state.fault = 'redirect';
+    assert.equal((await chat.transition('paused', 3)).waiting, true);
+    for (let i = 0; i < 80 && !chat.probe.state.logouts.length; i++) await sleep(100);
+    assert.ok(chat.probe.state.logouts.length > 0);
+    await ctx.admin(operation(chat.installation, 'plan'),
+      { expected_version: 4, state: 'disabled', permissions: [], audience: 'team' }, 403);
+    assert.equal((await chat.status('paused', 4)).waiting, true);
+    chat.probe.state.fault = null;
     await verifyLogout(ctx, chat, token);
+    assert.ok(chat.probe.state.logouts.length >= 2 && chat.probe.state.unexpected === 0);
     await chat.transition('disabled', 4);
   });
 }
@@ -350,8 +367,10 @@ async function exercise(ctx, a, b) {
   assert.equal((await first.check(first.state, { access_token: second.token })).allowed, false);
   assert.equal((await second.check(second.state, { access_token: first.token })).allowed, false);
   await a.wire('snapshot', {}, 403, peer(lab, 'b'));
+  const unsupported = await requestArticle(ctx, a, { ...article, object_id: 'unsupported' });
+  assert.equal(unsupported.status, 'unsupported');
   const blocked = await owner.client.post('access', { action: 'publish', project, profile: randomUUID(),
-    expected: 0, rules: [{ ...article, object_id: 'unsupported', product: 'studio.wiki',
+    expected: 0, rules: [{ ...article, object_id: 'unmapped', product: 'studio.wiki',
       installation_id: a.installation, days: 2 }] });
   assert.equal(blocked.status, 403);
   const unrelated = async () => {
@@ -372,13 +391,14 @@ async function exercise(ctx, a, b) {
   await first.check(first.state, {}, 403);
   await a.wire('ack', ack(stale), 403);
   assert.equal((await a.status('paused', 4)).waiting, true);
+  await ctx.admin(operation(a.installation, 'plan'),
+    { expected_version: 4, state: 'disabled', permissions: [article.operation], audience: 'team' }, 403);
   const started = performance.now();
   const drained = await a.sync();
   const withdrawalMs = Math.ceil(performance.now() - started);
   assert.ok(withdrawalMs <= 10000);
   assert.ok(drained.generation > stale.generation && drained.sequence > stale.sequence);
   assert.equal(drained.assignments.length, 0);
-  assert.equal((await a.status('paused', 4)).waiting, false);
   await a.wire('ack', ack(stale), 403);
   await noLiveRights(ctx, a);
   await verifyLogout(ctx, a, first.token);
@@ -399,7 +419,7 @@ async function exercise(ctx, a, b) {
   await b.sync();
   await b.status('active', 4);
   await noLiveRights(ctx, b);
-  await verifyLogout(ctx, b, second.token);
+  await verifyLogout(ctx, b, second.token, 'active');
   await b.denied(artist, 403);
   await b.login(owner);
   assert.equal((await second.check(await b.sync())).allowed, false);
@@ -413,6 +433,10 @@ async function exercise(ctx, a, b) {
   assert.ok(!/client_secret|access_token|private.key|password|__Host-/i.test(JSON.stringify(rows)));
   lab.command('extension-admin', product.id, 'disable');
   await ctx.admin(path('plan'), { ...narrowed, expected_version: 4, state: 'paused' }, 403);
+  await lab.db.migrator.query("UPDATE psina.sessions SET mfa=clock_timestamp()-interval '6 minutes' WHERE principal_id=$1",
+    [owner.id]);
+  const expired = await ctx.lead(path('apply'), { ...narrowed, expected_version: 4, plan_digest, ...key() }, 403);
+  assert.equal(expired.reason, 'mfa_required');
   return { withdrawalMs, auditRows: rows.length, isolatedClients: true, revoked: true, rotation: true,
     loginOnly: true, staleAckRejected: true, narrowed: true };
 }
@@ -455,7 +479,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } catch (error) {
     const code = /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : 'FAILED';
     const line = error.stack?.match(/lifecycle\.mjs:(\d+):/)?.[1] ?? null;
-    console.error(JSON.stringify({ test: 'T175-T176', upgrade: runs.length === 1, code, stage, line }));
+    const status = n => Number.isInteger(n) && n >= 0 && n <= 599 ? n : undefined;
+    const route = error.message?.match(/^(extensions\/[a-z0-9/-]+|whoami) \/ [0-9]{3} \/ ([a-z_]+)$/);
+    console.error(JSON.stringify({ test: 'T175-T176', upgrade: runs.length === 1, code, stage, line,
+      route: route?.[1], reason: route?.[2], expected: status(error.expected), actual: status(error.actual) }));
     process.exitCode = 1;
   }
 }

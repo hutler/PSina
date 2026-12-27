@@ -159,8 +159,8 @@ BEGIN
         OR (e.audience='leads' AND audience_next='team'));
     IF NOT admin AND NOT expansion THEN RETURN '{"error":"denied"}'; END IF;
     SELECT * INTO STRICT binding FROM psina.extension_trust t WHERE t.installation_id=inst FOR SHARE;
+    IF e.state='paused' AND (before_state->>'waiting')::boolean THEN RETURN '{"error":"denied"}'; END IF;
     IF wanted IN ('verified','active') THEN
-        IF e.state='paused' AND (before_state->>'waiting')::boolean THEN RETURN '{"error":"denied"}'; END IF;
         IF EXISTS(SELECT FROM unnest(rights) op WHERE NOT EXISTS(
             SELECT FROM psina.access_targets a WHERE a.installation_id=inst AND a.project_id=e.project_id
               AND a.operation=op AND a.local_role IS NOT NULL AND psina.revision_operation(e.product,e.revision,a.object_type,op)))

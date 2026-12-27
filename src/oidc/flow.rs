@@ -325,6 +325,7 @@ pub(super) async fn userinfo(
     let db = database::open(&op.db).await?;
     let row=db.query_opt("SELECT g.principal_id FROM psina.oidc_grants g JOIN psina.sessions s ON g.session_id=s.id
         JOIN psina.oidc_clients c USING(client_id) WHERE g.access_hash=$1 AND g.revoked_at IS NULL
+        AND psina.extension_token_allowed($1)
         AND g.expires_at>clock_timestamp() AND c.enabled AND psina.session_allowed(s.id) AND s.epoch=psina.live_epoch(g.principal_id)
         AND s.created>clock_timestamp()-interval '8 hours' AND s.seen>clock_timestamp()-interval '30 minutes'",
         &[&hash(value)]).await?.ok_or(Error("invalid_token"))?;
