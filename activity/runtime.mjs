@@ -37,7 +37,7 @@ export function startConsumer({db,studio,sources,interval=1000}){
   void poll();
   const timer=setInterval(poll,interval);
   const cleanup=setInterval(()=>journal.clean(),3600000);
-  const product={files:'studio.files',potask:'potaskuha',lode:'lode',smelter:'smelter',shnir:'shnir'};
+  const product={files:'studio.files',potask:'potaskuha',lode:'lode',smelter:'smelter',shnir:'shnir',wiki:'studio.wiki'};
   const matches=(project,card)=>clients.some(({binding:b})=>b.project===project &&
     b.installation===card.id && product[b.source]===card.product);
   return {...portal,studio,poll,matches,async close(){

@@ -1,5 +1,5 @@
 import {createHash,createHmac,randomBytes} from 'node:crypto';
-import {types,validateBinding,requireValid as need,identifier} from './contract.mjs';
+import {supportedTypes as types,validateBinding,requireValid as need,identifier} from './contract.mjs';
 
 const random=()=>randomBytes(32).toString('base64url');
 const compare=(a,b)=>a===b?0:a<b?-1:1;

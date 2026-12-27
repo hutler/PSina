@@ -1,5 +1,7 @@
 // The authenticated channel supplies the binding. Fields are never routing instructions.
 export const types=Object.freeze({files:'share',potask:'task',lode:'revision',smelter:'build',shnir:'summary'});
+// Binding a wiki is an explicit opt-in. The original five-source profile stays fixed.
+export const supportedTypes=Object.freeze({...types,wiki:'article'});
 export const verbs=Object.freeze(['created','updated','deleted','revoked']);
 export const removed=e=>/\.(deleted|revoked)$/.test(e.kind);
 export function requireValid(ok){if(!ok)throw Error('invalid_activity');}
@@ -7,7 +9,7 @@ export function identifier(v){
   return typeof v==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(v);
 }
 export function validateBinding(b){
-  requireValid(b && [b.studio,b.installation,b.project,b.source].every(identifier) && Object.hasOwn(types,b.source));
+  requireValid(b && [b.studio,b.installation,b.project,b.source].every(identifier) && Object.hasOwn(supportedTypes,b.source));
   return Object.freeze({studio:b.studio,installation:b.installation,project:b.project,source:b.source});
 }
 export function validateEvent(e,b){
@@ -18,7 +20,8 @@ export function validateEvent(e,b){
   requireValid(schema_major===1 && [event_id,stream_id,object_id].every(identifier) &&
     installation_id===binding.installation && project_id===binding.project &&
     Number.isSafeInteger(sequence) && sequence>0 && Number.isSafeInteger(object_version) && object_version>0 &&
-    object_type===types[binding.source] && verbs.some(v=>kind===object_type+'.'+v) &&
+    object_type===supportedTypes[binding.source] && (binding.source==='wiki'
+      ? kind==='article.updated' || kind==='article.deleted' : verbs.some(v=>kind===object_type+'.'+v)) &&
     typeof occurred_at==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(occurred_at) &&
     Number.isFinite(Date.parse(occurred_at)) &&
     new Date(occurred_at).toISOString()===occurred_at.replace(/(\d\d:\d\d:\d\d)Z$/,'$1.000Z'));

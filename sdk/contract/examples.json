@@ -1,0 +1,53 @@
+{
+  "binding": {
+    "studio": "coast",
+    "project": "tide",
+    "source": "wiki",
+    "installation": "wiki-a"
+  },
+  "article": {
+    "schema_major": 1,
+    "event_id": "editorial-1",
+    "installation_id": "wiki-a",
+    "project_id": "tide",
+    "stream_id": "updates",
+    "sequence": 1,
+    "object_type": "article",
+    "object_id": "readme",
+    "object_version": 1,
+    "kind": "article.updated",
+    "occurred_at": "2026-12-27T12:00:00Z"
+  },
+  "forbiddenDeltas": [
+    {
+      "kind": "article.created"
+    },
+    {
+      "title": "hidden"
+    },
+    {
+      "project_id": "north"
+    },
+    {
+      "installation_id": "wiki-b"
+    },
+    {
+      "schema_major": 2
+    }
+  ],
+  "probe": {
+    "action": "probe",
+    "schema_version": 1
+  },
+  "forbiddenProbes": [
+    {
+      "action": "probe",
+      "schema_version": 2
+    },
+    {
+      "action": "probe",
+      "schema_version": 1,
+      "installation": "wiki-b"
+    }
+  ]
+}

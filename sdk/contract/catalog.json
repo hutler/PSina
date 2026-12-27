@@ -1,0 +1,112 @@
+{
+  "version": "1.1.0",
+  "schema_major": 1,
+  "baseline": "1.0.0",
+  "profiles": {
+    "login": {
+      "trust": "oidc",
+      "flow": "authorization_code",
+      "scope": "openid",
+      "pkce": "S256",
+      "signature": "EdDSA",
+      "token_endpoint_auth_method": "client_secret_basic",
+      "identity": [
+        "iss",
+        "sub"
+      ],
+      "audience": [
+        "aud",
+        "azp"
+      ],
+      "logout": "backchannel"
+    },
+    "managed": {
+      "trust": "mtls",
+      "method": "POST",
+      "path": "/adapter/{installation}",
+      "schema_version": 1,
+      "cache": false,
+      "targets": {
+        "article.read": "article",
+        "file.read": "file",
+        "file.upload": "project",
+        "share.create": "file",
+        "share.revoke": "share"
+      },
+      "required": {
+        "probe": [],
+        "prove": [
+          "id",
+          "challenge",
+          "local_id",
+          "method"
+        ],
+        "activate": [
+          "id",
+          "local_id",
+          "receipt_id"
+        ],
+        "snapshot": [],
+        "poll": [
+          "sequence",
+          "generation"
+        ],
+        "ack": [
+          "event_id",
+          "sequence",
+          "generation",
+          "results"
+        ],
+        "check": [
+          "access_token",
+          "generation",
+          "sequence",
+          "principal_id",
+          "local_id",
+          "project_id",
+          "object_type",
+          "object_id",
+          "operation"
+        ]
+      }
+    },
+    "events": {
+      "trust": "mtls",
+      "method": "POST",
+      "path": "/activity/v1",
+      "operations": [
+        "poll",
+        "chunk",
+        "ack",
+        "challenge",
+        "resolve"
+      ],
+      "sources": {
+        "files": "share",
+        "potask": "task",
+        "lode": "revision",
+        "smelter": "build",
+        "shnir": "summary",
+        "wiki": "article"
+      }
+    },
+    "widget": {
+      "template": "recent-items",
+      "fields": [
+        "id",
+        "title"
+      ],
+      "recheck": [
+        "read",
+        "open"
+      ]
+    }
+  },
+  "http": "v1/openapi.json",
+  "policies": "v1/operations.json",
+  "formats": {
+    "legacy": "v1/message.schema.json",
+    "service": "extensions/manifest.schema.json",
+    "event": "extensions/activity.schema.json"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "extensions/manifest.schema.json": "9820150cbe1226f8873d49ed1a62a2c603df0179adc54bda5e472f8e7952fc09",
+  "extensions/activity.schema.json": "4e9b26e805a5cbc055230c4d443e0313f5a862199abfcbfd945f457cace44175",
+  "v1/operations.json": "6c5f709439f7d8efe3ce61aa564dbf3a952b0d47f2cbc6261b090453a427df09",
+  "v1/openapi.json": "1808faca9f6430605bbdd195bca93d54b55086475a36a185531633d93e6346e1",
+  "v1/message.schema.json": "5fcd4b7ea4aaf13a7600e503220c0ac3a62910f6a53f20fa77aad1e9bf029d63",
+  "catalog.json": "c0db68b0dd6af947f3bd2aa3b91d3cb5d7902cca7521dc13615e686d3c29114a"
+}

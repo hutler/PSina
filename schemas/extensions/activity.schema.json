@@ -46,7 +46,8 @@
         "task",
         "revision",
         "build",
-        "summary"
+        "summary",
+        "article"
       ]
     },
     "object_id": {
@@ -141,6 +142,12 @@
             "summary.revoked"
           ]
         }
+      }
+    },
+    {
+      "properties": {
+        "object_type": {"const": "article"},
+        "kind": {"enum": ["article.updated", "article.deleted"]}
       }
     }
   ]

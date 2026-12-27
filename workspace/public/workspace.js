@@ -380,6 +380,7 @@
       ['lode',['Lode','lode','Появилась ревизия']],
       ['smelter',['Smelter','smelter','Сборка доступна для QA']],
       ['shnir',['Shnir','shnir','Обновлена сводка']],
+      ['wiki',['База знаний','studio.wiki','Обновлена статья']],
     ]);
     const date = new Intl.DateTimeFormat('ru-RU',{day:'numeric', month:'short',hour:'2-digit',minute:'2-digit'});
     const root = el('section',null,'','activity');
