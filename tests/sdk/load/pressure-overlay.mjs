@@ -34,12 +34,12 @@ listener=change(listener,'_ => denied(),',`Ok(Err(())) => {
         Err(_) => { record("timeout"); denied() }`);
 rpc=change(rpc,'_ => database::open(&db.config).await.map_err(|_| ())?',
   '_ => database::open(&db.config).await.map_err(|_| crate::adapter_tls::record("connect"))?');
-rpc=change(rpc,'    .map_err(|_| ())?;\n    if let Some(mut slot)',`    .map_err(|err| {
+rpc=change(rpc,'    .map_err(|_| ())?;\n    if let Some(permit)',`    .map_err(|err| {
         crate::adapter_tls::record(if err.code().is_some_and(|c| c.code() == "40P01") {
             "deadlock"
         } else { "sql" })
     })?;
-    if let Some(mut slot)`);
+    if let Some(permit)`);
 rpc=change(rpc,'\n        .ok_or(())?;\n    serde_json::from_str(value).map_err(|_| ())\n}\n\n#[cfg(test)]',
   '\n        .ok_or_else(|| crate::adapter_tls::record("empty"))?;\n    serde_json::from_str(value).map_err(|_| ())\n}\n\n#[cfg(test)]');
 // Report only the explicit false result, never SQL errors or request contents.
@@ -52,11 +52,11 @@ auth=change(auth,'phc.clone()).await?;', 'phc.clone()).await.inspect_err(|_| cra
 auth=change(auth,'self.consume(&tx, &id, r.field("code")?, true).await?;',
   'self.consume(&tx, &id, r.field("code")?, true).await.inspect_err(|_| crate::adapter_tls::record("login_factor"))?;');
 if(local){
-  rpc=change(rpc,'    let mut slot = if hash.is_some()', '    let start = std::time::Instant::now();\n    let mut slot = if hash.is_some()');
-  rpc=change(rpc,'    let client = match slot.', '    let acquired = start.elapsed().as_micros();\n    let client = match slot.');
+  rpc=change(rpc,'    let slot = if hash.is_some()', '    let start = std::time::Instant::now();\n    let slot = if hash.is_some()');
+  rpc=change(rpc,'    let client = match idle', '    let acquired = start.elapsed().as_micros();\n    let client = match idle');
   rpc=change(rpc,'    let row = if files {','    let sql = start.elapsed().as_micros();\n    let row = if files {');
-  rpc=change(rpc,'    if let Some(mut slot) = slot {',
-    '    if slot.is_some() { eprintln!("T227-stage {} {} {}", acquired, sql-acquired, start.elapsed().as_micros()-sql); }\n    if let Some(mut slot) = slot {');
+  rpc=change(rpc,'    if let Some(permit) = slot {',
+    '    if slot.is_some() { eprintln!("T227-stage {} {} {}", acquired, sql-acquired, start.elapsed().as_micros()-sql); }\n    if let Some(permit) = slot {');
   rpc=change(rpc,'        Some(db.decision_slot().await)', '        crate::adapter_tls::record("enter");\n        Some(db.decision_slot().await)');
 }
 return [listener,rpc,auth];

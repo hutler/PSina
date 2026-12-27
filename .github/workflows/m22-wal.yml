@@ -34,7 +34,10 @@ jobs:
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           sha256sum "target/debug/psina$ext" > stock.sha256
+      - name: Check decision FIFO, cancellation and free-slot reuse
+        run: cargo test --locked --bin psina adapter::tests
       - name: Reproduce 045 then verify 048, concurrent readers and revocation
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
         run: node tests/sdk/load/locks.mjs --race | tee race.ndjson
       - name: Short reference series with no instrumentation
         if: ${{ !cancelled() && steps.stock.outcome == 'success' }}

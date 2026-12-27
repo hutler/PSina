@@ -3,16 +3,18 @@
 use crate::database;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_postgres::{Client, Config};
+
+const DECISION_LIMIT: usize = 4;
 
 // One pool per adapter listener. Only single-statement decision RPCs may
 // reuse these sessions. No login, receipt or operator SQL ever runs on them.
 pub struct AdapterDb {
     config: Config,
-    next: AtomicUsize,
-    decisions: [Mutex<Option<Client>>; 4],
+    decisions: Semaphore,
+    idle: Mutex<Vec<Client>>,
 }
 
 impl AdapterDb {
@@ -25,22 +27,15 @@ impl AdapterDb {
             .options("-c join_collapse_limit=4");
         Self {
             config,
-            next: AtomicUsize::new(0),
-            decisions: Default::default(),
+            decisions: Semaphore::new(DECISION_LIMIT),
+            idle: Mutex::new(Vec::with_capacity(DECISION_LIMIT)),
         }
     }
 
-    async fn decision_slot(&self) -> MutexGuard<'_, Option<Client>> {
-        // A slow file check must not queue every fourth request behind it
-        // when there are idle backends. Keep the existing pool and deadlines.
-        let count = self.decisions.len();
-        let start = self.next.fetch_add(1, Ordering::Relaxed) % count;
-        for offset in 0..count {
-            if let Ok(slot) = self.decisions[(start + offset) % count].try_lock() {
-                return slot;
-            }
-        }
-        self.decisions[start].lock().await
+    async fn decision_slot(&self) -> SemaphorePermit<'_> {
+        // One FIFO for the pool. A waiter can take the next free backend
+        // even if the decision that started first is still blocked.
+        self.decisions.acquire().await.expect("pool never closed")
     }
 }
 
@@ -103,14 +98,16 @@ pub async fn dispatch(
         let token = token.as_str().filter(|s| s.len() == 43).ok_or(())?;
         hash = Some(Sha256::digest(token.as_bytes()).to_vec());
     }
-    let mut slot = if hash.is_some() {
+    let slot = if hash.is_some() {
         Some(db.decision_slot().await)
     } else {
         None
     };
     // Return the backend only on success. A cancellation or disconnect drops
     // this client and fails closed without replaying the interrupted request.
-    let client = match slot.as_mut().and_then(|s| s.take()) {
+    // The mutex only protects push/pop. Never hold it across an await.
+    let idle = slot.as_ref().and_then(|_| db.idle.lock().unwrap().pop());
+    let client = match idle {
         Some(client) if !client.is_closed() => client,
         _ => database::open(&db.config).await.map_err(|_| ())?,
     };
@@ -149,8 +146,9 @@ pub async fn dispatch(
             .await
     }
     .map_err(|_| ())?;
-    if let Some(mut slot) = slot {
-        *slot = Some(client);
+    if let Some(permit) = slot {
+        db.idle.lock().unwrap().push(client);
+        drop(permit);
     }
     let value = row
         .try_get::<_, Option<&str>>(0)
@@ -162,7 +160,23 @@ pub async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::task::{Context, Waker};
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn waiting_decision_can_use_any_returned_slot() {
+        let db = AdapterDb::new(Config::new());
+        let mut active = Vec::new();
+        for _ in 0..4 {
+            active.push(db.decision_slot().await);
+        }
+        let mut fifth = std::pin::pin!(db.decision_slot());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(fifth.as_mut().poll(&mut cx).is_pending());
+        // Keep the first three busy. Only the last connection is returned.
+        drop(active.pop().unwrap());
+        assert!(fifth.as_mut().poll(&mut cx).is_ready());
+    }
 
     #[tokio::test]
     async fn busy_backend_does_not_block_idle_slots() {
@@ -170,15 +184,37 @@ mod tests {
         let db = AdapterDb::new(issuer.clone());
         assert_eq!(issuer.get_options(), None);
         assert_eq!(db.config.get_options(), Some("-c join_collapse_limit=4"));
-        let _busy = db.decisions[0].lock().await;
+        let _busy = db.decision_slot().await;
         let mut guards = Vec::new();
-        for _ in 1..db.decisions.len() {
+        for _ in 1..DECISION_LIMIT {
             guards.push(
                 timeout(Duration::from_secs(1), db.decision_slot())
                     .await
                     .expect("free decision slot"),
             );
         }
-        assert!(db.decisions.iter().all(|slot| slot.try_lock().is_err()));
+        assert_eq!(db.decisions.available_permits(), 0);
+    }
+
+    #[tokio::test]
+    async fn queued_decisions_are_fifo_and_cancellation_releases_capacity() {
+        let db = AdapterDb::new(Config::new());
+        let mut active = Vec::new();
+        for _ in 0..4 {
+            active.push(db.decision_slot().await);
+        }
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut first = Box::pin(db.decision_slot());
+        let mut next = Box::pin(db.decision_slot());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        drop(active.pop().unwrap());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        // Cancel the front waiter after capacity is assigned but before
+        // it can consume the permit. The next one must immediately progress.
+        drop(first);
+        assert!(next.as_mut().poll(&mut cx).is_ready());
+        drop(active);
+        assert_eq!(db.decisions.available_permits(), 4);
     }
 }
