@@ -2,7 +2,7 @@
 # Executed only in a fresh, disposable Ubuntu CI runner.
 set -euo pipefail
 umask 077
-if ! command -v cmake >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y cmake; fi
+if ! PATH=/usr/local/bin:/usr/bin:/bin command -v cmake >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y cmake; fi
 command -v cmake
 command -v google-chrome
 cd "$RUNNER_TEMP/rehearsal/PSina-LAN"

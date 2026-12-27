@@ -56,7 +56,8 @@ export async function start({lab,db,artists,connect,tls,ctx,owner,product}) {
       const privateApi=await exchange(origin+'/api/v1/projects',lab.ca,'GET')
       assert.equal(privateApi.status,403)
       assert.equal((await exchange(origin+'/psina/start',lab.ca,'POST',{'X-Potask':'1',Origin:lab.base})).status,401)
-      assert.equal((await exchange(origin+'/health',lab.ca,'GET',{Host:'other.studio.test:8445'})).status,403)
+      // Use a different valid SAN so the request reaches the HTTP Host check after TLS.
+      assert.equal((await exchange(origin+'/health',lab.ca,'GET',{Host:'psina.studio.test:8445'})).status,403)
       if(!ctx)return {origin,clientId:site.clientId,close}
     }
     page=await ctx.newPage()
