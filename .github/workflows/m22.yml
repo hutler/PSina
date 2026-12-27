@@ -81,11 +81,16 @@ jobs:
           done
       - name: T224 real issuer, mTLS, isolated wikis and signed logout
         run: node tests/sdk/live.mjs
+      - name: T225 independent service in clean project
+        run: |
+          cp tests/independent/participant/*.mjs "$RUNNER_TEMP/integrator/"
+          (cd "$RUNNER_TEMP/integrator" && node node_modules/@psina/extensions/conformance/cli.mjs --profiles login --required login -- node intro-check.mjs) | tee "$RUNNER_TEMP/a22/independent-login.json"
+          node tests/independent/studio.mjs
       - name: Evidence
         run: |
           binary=target/debug/psina
           if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
-          sha256sum "$binary" $(git ls-files sdk tests/sdk scripts/m22 schemas activity workspace/public) > "$RUNNER_TEMP/a22/inputs.txt"
+          sha256sum "$binary" $(git ls-files sdk tests/sdk tests/independent scripts/m22 schemas activity workspace/public) > "$RUNNER_TEMP/a22/inputs.txt"
           sha256sum -c "$RUNNER_TEMP/a22/inputs.txt" --quiet
           git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -152,6 +157,7 @@ jobs:
           PSINA_PRIOR: ${{ github.workspace }}/prior/target/debug/psina${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           node scripts/m22/ops/rehearsal.mjs
+          node scripts/m22/restore/rehearsal.mjs
           mkdir "$RUNNER_TEMP/psina-a09"
           cp -R "$RUNNER_TEMP/m22-kit/delivery" "$RUNNER_TEMP/m22-kit/trusted" "$RUNNER_TEMP/psina-a09/"
           target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
@@ -197,4 +203,49 @@ jobs:
         with:
           name: A22-ops-${{ matrix.os }}
           path: ${{ runner.temp }}/a22/ops/
+          if-no-files-found: error
+
+  diagnostic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --bin psina --example lab-cert
+      - name: T227 short diagnostic, dedicated rig still required
+        run: node tests/sdk/load/run.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: A22-load-${{ matrix.os }}
+          path: ${{ runner.temp }}/a22-load/
           if-no-files-found: error

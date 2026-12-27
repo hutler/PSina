@@ -1,0 +1,186 @@
+// A22 diagnostic on one disposable runner. The load ticket stays in memory.
+import {fork} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdirSync,readFileSync} from 'node:fs';
+import {cpus,totalmem,version} from 'node:os';
+import {join} from 'node:path';
+import {withAccounts} from '../../../scripts/account-lab.mjs';
+import {check,Failure,read,save,sha} from '../../../scripts/load/common.mjs';
+import {seed,census} from '../../../scripts/load/fixture.mjs';
+import {generate,diagnostic as profile} from '../../../scripts/load/generate.mjs';
+import {withFiles} from '../../files/lab.mjs';
+import {prepareTransfers} from './files.mjs';
+
+const seconds=profile.duration+profile.warmup;
+const root=join(process.env.RUNNER_TEMP,'a22-load');
+const report={acceptance:false,diagnostic:true,thresholdsMet:false,
+  commit:process.env.GITHUB_SHA,arch:process.arch,os:process.platform,platform:version(),
+  node:process.version,cpu:cpus().length,memoryBytes:totalmem(),separateGenerator:false,profile};
+
+async function prepareActivity(){
+  const child=fork(new URL('../../activity/load.mjs',import.meta.url),['--a22'],{
+    silent:true,windowsHide:true,execArgv:[]});
+  child.stdout.resume();
+  child.stderr.resume();
+  const done=once(child,'close').then(([code])=>code,()=>-1);
+  const timeout=setTimeout(()=>child.kill(),240000);
+  done.then(()=>clearTimeout(timeout));
+  const tell=message=>{if(child.connected)child.send(message,()=>{});};
+  try{
+    const ready=await Promise.race([done,once(child,'message',{signal:AbortSignal.timeout(90000)})]);
+    check(ready[0]==='ready','activity_setup');
+  }catch(e){tell('abort');await done;throw e;}
+  return {start:()=>tell('start'),abort:()=>tell('abort'),done};
+}
+
+function distribution(values){
+  check(values.length && values.every(v=>Number.isFinite(v) && v>=0),'bad_distribution');
+  values.sort((a,b)=>a-b);
+  const at=p=>Math.ceil(values[Math.ceil(values.length*p)-1]*1000)/1000;
+  return {count:values.length,p50:at(.5),p95:at(.95),p99:at(.99),max:at(1)};
+}
+function evaluate(out,runId,hash){
+  const r=read(join(out,'run.json'));
+  check(r.runId===runId && r.binarySha256===hash && r.mode==='a22' &&
+    r.elapsedMs>=seconds*1000 && !r.separate,'generator_evidence');
+  const seen=new Set(),login=[],decision=[],dispatch=[];
+  let errors=0,warmupErrors=0,falseAllows=0,leaks=0,lateStarts=0,completed=0,negative=0;
+  for(const line of readFileSync(join(out,'samples.ndjson'),'utf8').trim().split('\n')){
+    const s=JSON.parse(line);
+    const {index,kind,latencyMs,atMs,allowed,effect}=s,token=kind+'-'+index;
+    const access=kind==='decision',rate=access?profile.decisions:profile.logins;
+    const due=index*1000/rate,lag=atMs-due,warm=due<profile.warmup*1000;
+    const expected=!access || index%5!==4;
+    check((access || kind==='login') && !seen.has(token) && Number.isInteger(index) &&
+      index>=0 && index<seconds*rate && Number.isFinite(latencyMs) && latencyMs>=0 &&
+      Number.isFinite(atMs) && lag>=-0.01 && atMs+latencyMs<=r.elapsedMs+1 &&
+      s.expected===expected && typeof s.ok==='boolean' && typeof s.leak==='boolean','bad_sample');
+    seen.add(token);
+    if(s.leak)leaks++;
+    if(!expected && (allowed || effect))falseAllows++;
+    if(atMs>=seconds*1000 || s.status<0)lateStarts++;
+    const valid=s.ok && s.status===200 && (!access || (allowed===expected && effect===expected));
+    if(valid && !access)completed++;
+    if(!valid){if(warm)warmupErrors++;else errors++;}
+    if(warm)continue;
+    if(!expected)negative++;
+    dispatch.push(Math.max(0,lag));
+    (access?decision:login).push(latencyMs+Math.max(0,lag));
+  }
+  check(seen.size===seconds*(profile.decisions+profile.logins) &&
+    negative===profile.duration*profile.decisions/5 && login.length===profile.duration*profile.logins &&
+    decision.length===profile.duration*profile.decisions,'missing_samples');
+  const decisionMs=distribution(decision),loginUpperMs=distribution(login);
+  const errorRate=errors/(decision.length+login.length);
+  return {start:r.start,elapsedMs:r.elapsedMs,decisionMs,loginUpperMs,dispatchLagMs:distribution(dispatch),
+    errors,warmupErrors,errorRate,falseAllows,leaks,negative,completed,lateStarts,
+    oidcErrors:r.oidcErrors,revoked:r.revoked,drainMs:r.drainMs,
+    thresholdsMet:decisionMs.p95<=150 && decisionMs.p99<=500 && loginUpperMs.p95<=2000 &&
+      errorRate<.001 && r.drainMs<=60000};
+}
+
+async function observe(db){
+  const {rows:[row]}=await db.admin.query(`SELECT
+    (SELECT count(*)::int FROM psina.auth_events WHERE action='login') AS logins,
+    (SELECT count(*)::int FROM psina.adapter_streams WHERE last_ack<sequence) AS pending,
+    (SELECT count(*)::int FROM psina.logout_queue WHERE ack_at IS NULL) AS logout,
+    (SELECT round(extract(epoch FROM ack_at-queued_at)*1000)::int FROM psina.adapter_events
+     WHERE installation_id='load' AND reason='oidc_grants' AND ack_at IS NOT NULL
+     ORDER BY sequence DESC LIMIT 1) AS delivery`);
+  return {at:Date.now(),...row};
+}
+async function measure(name,lab,files){
+  const out=join(root,name);
+  mkdirSync(out);
+  const {db}=lab;
+  const combined=!!files;
+  const pem=key=>join(db.root,'tls','b-'+key+'.pem');
+  const clientCert=pem('cert'),clientKey=pem('key');
+  const hash=sha(readFileSync(lab.service)),runId=randomUUID();
+  const fixture=await seed(db.admin,readFileSync(join(db.root,'factor-key')),readFileSync(clientCert),combined);
+  const ticket={...fixture,runId,binarySha256:hash,mode:'a22',issuer:lab.base,adapter:lab.adapterBase,
+    caSha256:sha(lab.ca),peerSha256:sha(readFileSync(clientCert))};
+  const transfers=combined && await prepareTransfers(files,out,profile);
+  const queues=[await observe(db)];
+  const activity=combined && await prepareActivity();
+  let started=false,transferResult,telemetry=Promise.resolve(),telemetryError=false;
+  const monitor=setInterval(()=>{
+    telemetry=telemetry.then(async()=>queues.push(await observe(db))).catch(()=>{telemetryError=true;});
+  },2000);
+  try{
+    await generate({out,mode:'a22',ticket,ca:lab.caFile,clientCert,clientKey},({clock})=>{
+      started=true;
+      if(combined){
+        activity.start();
+        transferResult=transfers(clock).catch(e=>({failed:e}));
+      }
+    });
+  }finally{
+    if(combined){
+      if(!started)activity.abort();
+      await Promise.all([activity.done,transferResult]);
+    }
+    clearInterval(monitor);
+    await telemetry;
+    queues.push(await observe(db));
+    save(join(out,'queues.json'),queues);
+  }
+  const stats=evaluate(out,runId,hash);
+  const end=queues.at(-1),logins=end.logins-queues[0].logins;
+  const logs=lab.logs()+(files?files.logs():'');
+  const exposed=[fixture.password,fixture.clientSecret,db.appPassword,db.migratorPassword,...fixture.seeds,
+    'PRIVATE KEY',files?.options.clientSecret,
+    ...Object.values(files?.people??{}).flatMap(p=>[p.password,p.client.cookie,p.seed])]
+    .some(secret=>secret && logs.includes(secret));
+  const scale=await census(db.admin,combined);
+  const core={...stats,scale,binarySha256:hash,logins,exposed,queue:end,
+    thresholdsMet:stats.thresholdsMet && end.delivery!==null && end.delivery<=60000};
+  report[name]=core;
+  save(join(out,'report.json'),core);
+  check(sha(readFileSync(lab.service))===hash && !telemetryError && !exposed && !end.pending && !end.logout &&
+    end.delivery!==null && stats.revoked && !stats.errors && !stats.warmupErrors && !stats.lateStarts &&
+    !stats.oidcErrors && !stats.falseAllows && !stats.leaks && logins===stats.completed+1,'invalid_core_result');
+  if(combined){
+    const result=await transferResult;
+    if(result.failed)throw result.failed;
+    report.files=result;
+    const feed=read(join(root,'activity','report.json'));
+    report.activity=feed;
+    const {warm,online,offline}=feed.phases;
+    check(await activity.done===0 && feed.passed && feed.profile==='A22-diagnostic' &&
+      warm.events===10*profile.warmup && online.events===10*profile.duration &&
+      online.requests===online.visible && online.requests===online.events && offline.events===20 &&
+      feed.recovery.verifiedMs<=60000,'activity_result');
+    const coreStart=stats.start+profile.warmup*1000;
+    report.overlap={filesStartSkewMs:result.start-stats.start,activityStartSkewMs:warm.wallStart-stats.start,
+      onlineStartSkewMs:online.wallStart-coreStart};
+    check(Object.values(report.overlap).every(value=>Math.abs(value)<1000),'unmatched_windows');
+    report.activityTimely=[warm,online,offline].every(phase=>phase.timely);
+  }
+}
+
+mkdirSync(root,{recursive:true});
+for(const name of ['core','combined']){
+  try{
+    if(name==='core')await withAccounts(lab=>measure(name,lab),{oidc:true,adapters:true,stablePorts:true});
+    else await withFiles(ctx=>measure(name,ctx.lab,ctx));
+  }catch(error){
+    report.failures??={};
+    report.failures[name]={reason:error instanceof Failure?error.message:'load_failed',
+      code:/^[0-9A-Z_]{4,24}$/.test(error.code??'')?error.code:undefined,
+      frames:[...String(error.stack).matchAll(/([a-z-]+\.mjs):(\d+):/g)].slice(0,8).map(m=>m[1]+':'+m[2])};
+  }
+}
+if(!report.failures && report.core.binarySha256===report.combined.binarySha256){
+  const a=report.core,b=report.combined;
+  report.deltaMs={decisionP95:b.decisionMs.p95-a.decisionMs.p95,decisionP99:b.decisionMs.p99-a.decisionMs.p99,
+    loginP95:b.loginUpperMs.p95-a.loginUpperMs.p95};
+  report.thresholdsMet=a.thresholdsMet && b.thresholdsMet && report.activityTimely;
+  if(!report.thresholdsMet)console.log('::warning::A22 diagnostic latency thresholds exceeded. See a22-load/report.json.');
+}else{
+  report.failures??={comparison:{reason:'binary_changed'}};
+  process.exitCode=1;
+}
+save(join(root,'report.json'),report);
+console.log(JSON.stringify(report));

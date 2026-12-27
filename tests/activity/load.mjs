@@ -12,8 +12,10 @@ import {types} from '../../activity/contract.mjs';
 import {createOutbox,createJournal} from '../../activity/journal.mjs';
 import {createPortal} from '../../activity/portal.mjs';
 
+const pilot = process.argv[2]==='--a22' && typeof process.send==='function';
 const quick = process.env.ACTIVITY_QUICK === '1';
-const durations = quick ? {warm:2,online:10,offline:2} : {warm:120,online:600,offline:120};
+const durations = pilot ? {warm:5,online:20,offline:2} :
+  quick ? {warm:2,online:10,offline:2} : {warm:120,online:600,offline:120};
 const rate = 10, interval = 1000/rate, seeded = 10000;
 const projects = ['tide','north'], names = Object.keys(types);
 const studio = 'lab';
@@ -30,10 +32,10 @@ const offlineEvents = [];
 const requests = new Map(), events = [], samples = [];
 const counters = {duplicates:0,wrongCards:0,wrongCounts:0,wrongScope:0,missing:0,errors:0,timeouts:0};
 const report = {commit:process.env.GITHUB_SHA,os:process.platform,node:process.version,
-  profile:quick ? 'smoke' : 'F20',transport:'loopback-http',policies:'in-process',
+  profile:pilot ? 'A22-diagnostic' : quick ? 'smoke' : 'F20',transport:'loopback-http',policies:'in-process',
   seeded,projects:projects.length,sources:names.length,users:customers.length,requestsPerSec:rate,eventsPerSec:rate,
   durations,phases:{},counters,passed:false};
-const out = join(process.env.RUNNER_TEMP,'a20-load');
+const out = pilot ? join(process.env.RUNNER_TEMP,'a22-load','activity') : join(process.env.RUNNER_TEMP,'a20-load');
 mkdirSync(out,{recursive:true});
 const temp = mkdtempSync(join(process.env.RUNNER_TEMP,'activity-load-'));
 const time = () => performance.now();
@@ -194,6 +196,7 @@ async function issue(phase,index,target) {
 async function window(phase,seconds) {
   outage = phase === 'offline';
   const jobs = [];
+  const wallStart=Date.now();
   const begin = time();
   const cpu = process.cpuUsage();
   let peakRss = process.memoryUsage.rss();
@@ -216,14 +219,16 @@ async function window(phase,seconds) {
   const visible = writes.filter(row => !row.queued && row.visible !== undefined).map(row => row.visible);
   const behind = writes.filter(row => row.queued).length;
   const page = p95(reads), event = p95(visible), lag = p95(writes.map(row => row.lag));
-  report.phases[phase] = {requests:reads.length,events:writes.length,visible:visible.length,
+  report.phases[phase] = {wallStart,requests:reads.length,events:writes.length,visible:visible.length,
     queued:behind,elapsedMs:round(elapsedMs),p95PageMs:round(page),p95EventMs:round(event),p95LagMs:round(lag),
     resources:{cpuMs:round(cpuMs),meanCpuCores:round(cpuMs/elapsedMs),peakSampledRssBytes:peakRss,
       heapUsedBytes:process.memoryUsage().heapUsed}};
   console.log(JSON.stringify({phase,...report.phases[phase]}));
   need(reads.length === rate*seconds && writes.length === reads.length && visible.length+behind === writes.length,
     'throughput');
-  need(page <= 2000 && event <= 10000 && lag < interval && elapsed < seconds*1000+1000,'latency');
+  const timely=page <= 2000 && event <= 10000 && lag < interval && elapsed < seconds*1000+1000;
+  if(pilot)report.phases[phase].timely=timely;
+  else need(timely,'latency');
   if (outage) need(behind === rate*seconds/5 && counters.timeouts === reads.length,'outage');
 }
 
@@ -280,6 +285,11 @@ function csv(name,columns,lines) {
 try {
   prepare();
   await startHTTP();
+  if(pilot){
+    const go=once(process,'message',{signal:AbortSignal.timeout(120000)});
+    process.send('ready');
+    need((await go)[0]==='start','invalid_start');
+  }
   started = time();
   for (const [phase,seconds] of Object.entries(durations)) await window(phase,seconds);
   await recover();
