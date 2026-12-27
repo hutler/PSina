@@ -8,6 +8,19 @@ import {withAccounts} from '../../../scripts/account-lab.mjs';
 import {peer} from '../../../scripts/mtls.mjs';
 import {selfTest,correlate} from './pressure.mjs';
 
+// Date.now() may stay on the same tick throughout a local rejection. In
+// this isolated positive control bracket each exchange with observed clock
+// transitions. Never substitute these bounds for measured load latencies.
+async function tick(){
+  const before=Date.now(),limit=performance.now()+200;
+  while(Date.now()===before){
+    assert.ok(performance.now()<limit,'observer clock stalled');
+    await delay(1);
+  }
+  assert.ok(Date.now()>before && Date.now()-before<=200,'observer clock jumped');
+  return before;
+}
+
 await selfTest();
 await withAccounts(async lab=>{
   const {hostname:host,port}=new URL(lab.adapterBase);
@@ -23,14 +36,16 @@ await withAccounts(async lab=>{
       socket.on('error',reject);
       socket.setTimeout(4000,()=>socket.destroy());
     })));
-    const at=Date.now();
+    const at=await tick();
     await assert.rejects(client.post('control',{}));
+    await tick();
     samples.push({kind:'decision',index:0,atMs:at-start,latencyMs:Date.now()-at,status:0});
   }finally{for(const socket of sockets)socket.destroy();}
   await delay(350);
-  const at=Date.now();
+  const at=await tick();
   const response=await client.post('control',{});
   assert.equal(response.status,403);
+  await tick();
   samples.push({kind:'decision',index:1,atMs:at-start,latencyMs:Date.now()-at,status:403});
   await delay(150);
   const result=correlate(lab.logs(),samples,start);
