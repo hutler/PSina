@@ -44,18 +44,6 @@ jobs:
                 if(process.env[name])env[name]=process.env[name];
               }
 
-              const noModule={...env};
-              delete noModule.PSModulePath;
-              const native={...process.env};
-              const safe={...env};
-              for(const k in native){
-                if(/^(PS|POWER|DOTNET|COMPLUS|CI$|RUNNER_TEMP|RUNNER_OS|MSYSTEM|LANG|TZ$)/i.test(k))safe[k]=native[k];
-              }
-              const clean={...native};
-              for(const k in clean){
-                if(/^(node|npm|github|actions|runner|input|path$)|secret|key|token|password/i.test(k))delete clean[k];
-              }
-              clean.PATH=env.PATH;
               async function probe(name,variables,cwd=root){
                 const start=Date.now();
                 const p=spawn(join(shell,'powershell.exe'),['-NoProfile','-NonInteractive','-Command',
@@ -67,7 +55,14 @@ jobs:
                 p.on('error',e=>console.log(name,e.code));
                 await new Promise(resolve=>p.on('close',(code,signal)=>{console.log(JSON.stringify({name,code,signal,ms:Date.now()-start,started:result.includes('started'),acl:result.includes('acl')}));resolve();}));
               }
-              await probe('host',native,process.cwd());
-              await Promise.all([probe('full',native),probe('normal',env),probe('default-module',noModule),probe('clean',clean),probe('safe',safe),probe('host-path',{...env,PATH:native.PATH}),probe('normal-repo',env,process.cwd())]);
+              const picked=Object.keys(process.env).filter(k=>/^(PS|POWER|DOTNET|COMPLUS|CI$|RUNNER_TEMP|RUNNER_OS|MSYSTEM|LANG|TZ$)/i.test(k));
+              console.log('Selected',JSON.stringify(picked));
+              function use(pattern){
+                return {...env,...Object.fromEntries(picked.filter(k=>pattern.test(k)).map(k=>[k,process.env[k]]))};
+              }
+              await probe('host',process.env);
+              await Promise.all([probe('psmodules',use(/^PSModulePath$/i)),probe('ps-other',use(/^PS(?!ModulePath)/i)),
+                probe('power',use(/^POWER/i)),probe('dotnet',use(/^(DOTNET|COMPLUS)/i)),
+                probe('ci',use(/^(CI|RUNNER|MSYSTEM|LANG|TZ)/i)),probe('all',use(/./))]);
             }
           JS
