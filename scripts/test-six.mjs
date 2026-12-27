@@ -223,11 +223,11 @@ const hook=registerHooks({load(url,options,next){
     assert.equal(code.split(match).length,2,'M10 fixture drift')
     code=code.replace(match,replacement)
   }
+  edit('ignoreHTTPSErrors:true',"serviceWorkers:'block'")
   if(lan)reviseJoint(edit)
   else {
-  edit('headless:true}',"headless:true,args:['--no-proxy-server','--ignore-certificate-errors-spki-list='+globalThis.sixPin(tls('cert'))]}")
-  edit('ignoreHTTPSErrors:true',"serviceWorkers:'block'")
-  edit('await signIn(artists.a);','const tracker=await globalThis.sixTracker(context,ctx,keep);')
+    edit('headless:true}',"headless:true,args:['--no-proxy-server','--ignore-certificate-errors-spki-list='+globalThis.sixPin(tls('cert'))]}")
+    edit('await signIn(artists.a);','const tracker=await globalThis.sixTracker(context,ctx,keep);')
   }
   edit('await shnir.revoke({offline:true});','const six=await globalThis.sixClients({context,ctx,keep,tracker,shnir,lode,issue,revision,page,exact});\n    await shnir.revoke({offline:true});')
   edit('await lode.revoke({offline:true});','await six.afterShnir();\n    await lode.revoke({offline:true});')
@@ -255,7 +255,7 @@ try {
 } catch (error) {
   result.success=false
   result.error=error.code||error.name
-  console.error('SIX failed',result.error, error.name==='AssertionError'?String(error.message).split('\n')[0].slice(0,100):'',String(error.stack).split('\n').filter(l=>l.trim().startsWith('at ')).slice(0,9).join('\n'))
+  console.error('SIX failed',result.error, String(error.message).split('\n')[0].replace(/[a-zA-Z0-9_=-]{24,}/g,'[redacted]').slice(0,118),String(error.stack).split('\n').filter(l=>l.trim().startsWith('at ')).slice(0,9).join('\n'))
   process.exitCode=1
 } finally {
   hook.deregister()

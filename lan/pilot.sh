@@ -4,7 +4,7 @@ umask 077
 cd "$(dirname "$0")"
 base=$PWD
 test "$(id -u)" != 0 || { echo 'Run as an ordinary Linux user.' >&2; exit 1; }
-export PATH="$base/bin:/usr/bin:/bin"
+export PATH="$base/bin:/usr/local/bin:/usr/bin:/bin"
 unset NODE_OPTIONS NODE_PATH CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export SIX_SESSION="$base/session"
 case "${1:-}" in

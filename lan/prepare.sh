@@ -30,7 +30,7 @@ test -z "$(git -C psina remote)"
 if git -C psina config --local --name-only --list | grep -Ei 'credential|url|extraheader'; then exit 1; fi
 find . -type f ! -path './psina/.git/*' ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum --quiet -c SHA256SUMS
-tar -czf "$RUNNER_TEMP/PSina-LAN-Ubuntu24-x64.tar.gz" -C "$RUNNER_TEMP" PSina-LAN
+tar -cf - -C "$RUNNER_TEMP" PSina-LAN | gzip -1 > "$RUNNER_TEMP/PSina-LAN-Ubuntu24-x64.tar.gz"
 cd "$RUNNER_TEMP"
 sha256sum PSina-LAN-Ubuntu24-x64.tar.gz > PSina-LAN-Ubuntu24-x64.tar.gz.sha256
 mkdir rehearsal

@@ -2,6 +2,9 @@
 # Executed only in a fresh, disposable Ubuntu CI runner.
 set -euo pipefail
 umask 077
+if ! command -v cmake >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y cmake; fi
+command -v cmake
+command -v google-chrome
 cd "$RUNNER_TEMP/rehearsal/PSina-LAN"
 ip=192.168.56.10
 export SIX_CI_NS=1
