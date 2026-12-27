@@ -1,14 +1,17 @@
 import {withIdentity} from './identity.mjs';
 import {withBrowser} from './browser.mjs';
 import {withSynapse} from './server.mjs';
+import {pilot} from './scenarios.mjs';
 
 try{
   await withIdentity(async ctx=>{
     console.log('PSina M17 installation active');
     await withBrowser(ctx,async browser=>{
       console.log('Chrome '+browser.browserVersion);
-      await withSynapse(ctx,browser.element,async ({base,admin})=>{
+      await withSynapse(ctx,browser.element,async server=>{
         console.log('Synapse administrator verified');
+        const result=await pilot(ctx,browser,server);
+        console.log(JSON.stringify(result));
       });
     });
   });
