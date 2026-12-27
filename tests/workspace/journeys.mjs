@@ -83,7 +83,7 @@ export async function matrix(ctx,{session,photo}){
       results.push({role,projects:projects.length,visible:ids.length,management:operator.status});
     } finally {await close();}
   }
-  return results;
+  return {matched:results.length,roles:results};
 }
 
 async function management(ctx,page){
@@ -137,16 +137,28 @@ export async function expand(ctx,{session}){
     assert.equal(fresh.audience,'team');
     assert.deepEqual(fresh.permissions,['article.read']);
     const pending=await operation(page,adminApi+'apply','#apply',202);
+    const proposal=(await pending.json()).request_id;
     const request=pending.request().postDataJSON();
     assert.equal(request.plan_digest,fresh.plan_digest);
     await ready(page,service+'[data-pending="true"]');
     await first.login(people.ilya,403);
     const after=await first.approve(request);
+    assert.equal(after.proposal_id,proposal);
+    const {rows}=await ctx.lab.db.migrator.query(`SELECT h.actor_id,h.details->>'audience' audience,
+      h.details->>'pending' pending,h.details->>'state' state
+      FROM psina.extension_history h JOIN psina.extension_outbox USING(request_id)
+      WHERE h.installation_id='wiki-one' AND h.operation='extensions/installations/{id}/apply'
+      AND (h.request_id=$1::uuid OR h.details->>'proposal_id'=$1::uuid::text)
+      ORDER BY h.request_id=$1::uuid DESC`,[proposal]);
+    assert.deepEqual(rows,[
+      {actor_id:people.admin.id,audience:'team',pending:'true',state:'active'},
+      {actor_id:people.lead.id,audience:'team',pending:null,state:'active'}
+    ]);
     assert.equal(after.audience,'team');
     assert.equal(after.state,'active');
     await first.sync();
     await first.login(people.ilya);
-    return {cancelled:true,conflict:409,pending:202,approvedByProjectLead:true};
+    return {cancelled:true,conflict:409,pending:202,approvedByProjectLead:true,auditMatches:rows.length};
   } finally {await close();}
 }
 
@@ -326,7 +338,13 @@ export async function pause(ctx,{session}){
     const proposed=await plan(operator.page,'paused');
     assert.ok(proposed.withdraw_existing);
     const response=await operation(operator.page,adminApi+'apply','#apply');
-    assert.ok((await response.json()).data.waiting);
+    const paused=await response.json();
+    assert.ok(paused.data.waiting);
+    const audit=await ctx.lab.db.migrator.query(`SELECT actor_id FROM psina.extension_history
+      JOIN psina.extension_outbox USING(request_id) WHERE request_id=$1
+      AND operation='extensions/installations/{id}/apply' AND installation_id='wiki-one'
+      AND details->>'state'='paused' AND details->>'waiting'='true'`,[paused.request_id]);
+    assert.deepEqual(audit.rows,[{actor_id:people.admin.id}]);
     await ready(operator.page,service+'[data-waiting=true]');
     await first.login(people.anna,400);
     await artist.page.bringToFront();
@@ -342,7 +360,7 @@ export async function pause(ctx,{session}){
     await click(operator.page,'#services');
     await ready(operator.page,service+'[data-state=paused]');
     assert.equal(await operator.page.locator(service+'[data-waiting=true]').count(),0);
-    return {hiddenAfterPause:true,deniedAfterPause:true,withdrawalAcknowledged:true};
+    return {hiddenAfterPause:true,deniedAfterPause:true,withdrawalAcknowledged:true,auditMatches:audit.rowCount};
   } finally {
     await operator.close();
     await artist.close();
