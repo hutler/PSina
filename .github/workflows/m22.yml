@@ -179,6 +179,10 @@ jobs:
         run: |
           node scripts/m22/ops/rehearsal.mjs
           node scripts/m22/restore/rehearsal.mjs
+      - name: A22.5 verify external checkpoints before restoring a second cluster
+        run: node scripts/m22/restore/custody.mjs
+      - name: Prepare disposable service tests
+        run: |
           mkdir "$RUNNER_TEMP/psina-a09"
           cp -R "$RUNNER_TEMP/m22-kit/delivery" "$RUNNER_TEMP/m22-kit/trusted" "$RUNNER_TEMP/psina-a09/"
           target/debug/examples/lab-cert "$RUNNER_TEMP/psina-a09/tls"
