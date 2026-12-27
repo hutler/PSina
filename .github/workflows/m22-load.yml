@@ -54,6 +54,8 @@ jobs:
         run: |
           node scripts/openapi.mjs
           cargo build --locked --bin psina --example lab-cert
+          cargo fmt --all -- --check
+          cargo test --locked --bin psina adapter::tests
       - name: T227 limited join planning on a fresh machine
         run: |
           mkdir "$RUNNER_TEMP/first"

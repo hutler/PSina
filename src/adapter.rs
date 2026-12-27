@@ -4,7 +4,7 @@ use crate::database;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_postgres::{Client, Config};
 
 // One pool per adapter listener. Only single-statement decision RPCs may
@@ -16,12 +16,31 @@ pub struct AdapterDb {
 }
 
 impl AdapterDb {
-    pub fn new(config: Config) -> Self {
+    pub fn new(mut config: Config) -> Self {
+        // Snapshot requests use fresh connections. Bound join-order planning
+        // while the stream is locked. The function-local files_rpc setting
+        // still takes precedence. The issuer and migration configs are separate.
+        config
+            .application_name("psina-adapter")
+            .options("-c join_collapse_limit=4");
         Self {
             config,
             next: AtomicUsize::new(0),
             decisions: Default::default(),
         }
+    }
+
+    async fn decision_slot(&self) -> MutexGuard<'_, Option<Client>> {
+        // A slow file check must not queue every fourth request behind it
+        // when there are idle backends. Keep the existing pool and deadlines.
+        let count = self.decisions.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % count;
+        for offset in 0..count {
+            if let Ok(slot) = self.decisions[(start + offset) % count].try_lock() {
+                return slot;
+            }
+        }
+        self.decisions[start].lock().await
     }
 }
 
@@ -54,8 +73,7 @@ pub async fn dispatch(
         hash = Some(Sha256::digest(token.as_bytes()).to_vec());
     }
     let mut slot = if hash.is_some() {
-        let n = db.next.fetch_add(1, Ordering::Relaxed) % db.decisions.len();
-        Some(db.decisions[n].lock().await)
+        Some(db.decision_slot().await)
     } else {
         None
     };
@@ -108,4 +126,28 @@ pub async fn dispatch(
         .map_err(|_| ())?
         .ok_or(())?;
     serde_json::from_str(value).map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn busy_backend_does_not_block_idle_slots() {
+        let issuer = Config::new();
+        let db = AdapterDb::new(issuer.clone());
+        assert_eq!(issuer.get_options(), None);
+        assert_eq!(db.config.get_options(), Some("-c join_collapse_limit=4"));
+        let _busy = db.decisions[0].lock().await;
+        let mut guards = Vec::new();
+        for _ in 1..db.decisions.len() {
+            guards.push(
+                timeout(Duration::from_secs(1), db.decision_slot())
+                    .await
+                    .expect("free decision slot"),
+            );
+        }
+        assert!(db.decisions.iter().all(|slot| slot.try_lock().is_err()));
+    }
 }

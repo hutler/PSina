@@ -7,6 +7,7 @@ on:
       - '.github/workflows/m16-products.yml'
       - '.github/actions/m22-services/**'
       - 'scripts/test-ecosystem.mjs'
+      - 'src/adapter*.rs'
       - 'tests/pilot/**'
   workflow_dispatch:
 permissions:
