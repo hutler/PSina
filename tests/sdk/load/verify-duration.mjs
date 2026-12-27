@@ -128,12 +128,42 @@ function telemetry(dir,run,combined){
       (row.delivery===null || count(row.delivery)) &&
       (!i || (row.at>=queues[i-1].at && row.logins>=queues[i-1].logins)));
   }
+  const detailed=waits[0]?.streamupdates!==undefined;
+  const pressure={ticks:0,blockedTicks:0,peakBlocked:0,peakAgeMs:0};
+  if(detailed)Object.assign(pressure,{readerWaitTicks:0,walTicks:0,tupleTicks:0,
+    xidTicks:0,advisoryTicks:0,ioTicks:0,streamUpdates:0});
+  let firstUpdates;
   for(const [i,row] of waits.entries()){
     // Unquoted SQL aliases are folded to lowercase by PostgreSQL.
     requireThat([row.at,row.active,row.locked,row.files,row.adapter,row.blockedbyadapter].every(count) &&
       Number.isInteger(row.adapterms) && Number.isInteger(row.filesms) &&
       row.files+row.adapter<=row.active && row.locked<=row.active && row.blockedbyadapter<=row.locked &&
       (combined || !row.files) && (!i || row.at>=waits[i-1].at));
+    if(detailed){
+      requireThat([row.tagged,row.runnable,row.io,row.lightweight,row.waitingadapter,
+        row.walwait,row.xidwait,row.tuplewait,row.advisorywait,row.streamupdates,row.autoanalyzed].every(count) &&
+        row.tagged===row.adapter && row.waitingadapter<=row.locked && row.walwait<=row.active &&
+        row.runnable+row.io+row.lightweight+row.waitingadapter<=row.adapter &&
+        row.xidwait+row.tuplewait+row.advisorywait<=row.locked);
+    }
+    // Sampled backend activity, never a request count or a lock duration.
+    // Exclude warmup, initial snapshot and final revocation in both versions.
+    if(row.at<run.start+300000 || row.at>=run.start+durationMs)continue;
+    pressure.ticks++;
+    if(row.blockedbyadapter)pressure.blockedTicks++;
+    pressure.peakBlocked=Math.max(pressure.peakBlocked,row.blockedbyadapter);
+    pressure.peakAgeMs=Math.max(pressure.peakAgeMs,row.adapterms);
+    if(detailed){
+      if(row.waitingadapter)pressure.readerWaitTicks++;
+      if(row.walwait)pressure.walTicks++;
+      if(row.io)pressure.ioTicks++;
+      if(row.tuplewait)pressure.tupleTicks++;
+      if(row.xidwait)pressure.xidTicks++;
+      if(row.advisorywait)pressure.advisoryTicks++;
+      firstUpdates??=row.streamupdates;
+      pressure.streamUpdates=row.streamupdates-firstUpdates;
+      requireThat(pressure.streamUpdates>=0);
+    }
   }
   // The sampler can skip a busy tick. Require both monitors throughout
   // the measured run, including warmup, without inventing exact tick counts.
@@ -161,7 +191,7 @@ function telemetry(dir,run,combined){
       matches(settings,{mode:i===4?'force_generic_plan':'auto',joins:['8','8','4','1','8','8'][i]});
     }
   }
-  return {queue:last,logins:last.logins-first.logins};
+  return {queue:last,logins:last.logins-first.logins,pressure};
 }
 
 function files(dir,report){
@@ -295,7 +325,7 @@ async function verify(label,os,series,binary){
     Math.abs(run.stop-run.start-durationMs-run.drainMs)<1000);
   ids.add(run.runId);
   const measured=await auditSamples(dir,run);
-  const {queue,logins}=telemetry(dir,run,combined);
+  const {queue,logins,pressure}=telemetry(dir,run,combined);
   stage='summary';
   const {decisionMs,loginUpperMs,errors,warmupErrors,leaks,falseAllows,lateStarts,completed}=measured;
   const within=decisionMs.p95<=150 && decisionMs.p99<=500 && loginUpperMs.p95<=2000 &&
@@ -342,7 +372,7 @@ async function verify(label,os,series,binary){
   const passed=failure===null && within && timely;
   requireThat(report.thresholdsMet===passed && (failure===null?report.failures===undefined:
     same(Object.keys(report.failures),[series]) && report.failures[series].reason===failure));
-  return {...result,passed};
+  return {...result,pressure,passed};
 }
 
 const output={diagnostic:true,acceptance:false,valid:false,thresholdsMet:false,series:[]};

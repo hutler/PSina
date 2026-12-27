@@ -72,11 +72,16 @@ try{
   negative(join(linux,'report.json'),b=>JSON.stringify({...JSON.parse(b),acceptance:true}),'identity');
   negative(join(linux,'core/samples.ndjson'),b=>b.subarray(b.indexOf(10)+1),'samples');
   negative(join(linux,'core/queues.json'),()=> '[]','telemetry');
+  negative(join(linux,'core/waits.json'),b=>{
+    const waits=JSON.parse(b);
+    waits[0].blockedbyadapter=waits[0].locked+1;
+    return JSON.stringify(waits);
+  },'telemetry');
   negative(join(combined,'combined/transfers.json'),b=>JSON.stringify(JSON.parse(b).slice(1)),'transfers');
   negative(join(combined,'activity/events.csv'),b=>b.subarray(0,b.lastIndexOf(10,b.length-2)),'activity');
   const result=verify();
   assert.deepEqual(result,baseline);
-  const summary={review,proof,conclusion:run.conclusion,negativeControls:5,...result.out};
+  const summary={review,proof,conclusion:run.conclusion,negativeControls:6,...result.out};
   writeFileSync(join(temp,'audit.json'),JSON.stringify(summary,null,2)+'\n',{flag:'wx'});
   assert.equal(run.conclusion,result.code===0?'success':'failure','workflow disagrees with measurements');
   if(result.code===2)console.log('::warning::Verified negative duration result. F22 remains blocked.');
