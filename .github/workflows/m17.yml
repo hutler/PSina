@@ -65,6 +65,17 @@ jobs:
             target/debug/build
             target/debug/deps
             target/debug/.fingerprint
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 6d813f77055237942dd6a4f6346d32f5f1a4780e
+          path: old-037
+          persist-credentials: false
+      - name: Build isolated predecessor for the recovery rehearsal
+        run: |
+          cargo build --locked --quiet --bin psina --manifest-path old-037/Cargo.toml --target-dir target
+          suffix=${{ runner.os == 'Windows' && '.exe' || '' }}
+          cp "target/debug/psina$suffix" "old-037/psina$suffix"
+          cargo clean --target-dir target -p psina
       - name: T172 validate manifests and the closed capability vocabulary
         id: build
         run: |
@@ -83,16 +94,33 @@ jobs:
         run: node tests/extensions/migrate.mjs
       - name: T174 verify pinned publishers, signed bytes and unchanged registration
         if: always() && steps.build.outcome == 'success'
-        run: node --input-type=module -e "import {testSignatures} from './tests/extensions/signature.mjs'; await testSignatures()"
+        run: node --input-type=module -e "import {testSignatures} from './tests/extensions/signature.mjs'; await testSignatures()" | tee "$RUNNER_TEMP/extension-publisher.json"
+        shell: bash
       - name: T174 prove endpoints, credentials and pinned logout
         if: always() && steps.build.outcome == 'success'
-        run: node tests/extensions/trust.mjs
+        run: node tests/extensions/trust.mjs | tee "$RUNNER_TEMP/extension-trust.json"
+        shell: bash
       - name: T175 and T176 exercise OIDC, mTLS and lifecycle decisions
         if: always() && steps.build.outcome == 'success'
         run: node tests/extensions/lifecycle.mjs
+      - name: T177 fence, restore and reconcile outstanding withdrawals
+        if: always() && steps.build.outcome == 'success'
+        env:
+          PSINA_PRIOR: old-037/psina${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node tests/extensions/rollback.mjs
       - name: Check formatting and lint
         if: always()
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --bin psina -- -D warnings
           git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: M17-Registry-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/extension-migration.json
+            ${{ runner.temp }}/extension-publisher.json
+            ${{ runner.temp }}/extension-trust.json
+            ${{ runner.temp }}/extension-lifecycle.json
+            ${{ runner.temp }}/extension-rollback.json
+          if-no-files-found: error

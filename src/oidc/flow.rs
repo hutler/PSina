@@ -253,6 +253,14 @@ pub(super) async fn token(
     let mut db = database::open(&op.db).await?;
     let id = authenticate(&db, &headers, &p).await?;
     let tx = db.transaction().await?;
+    // Take the lifecycle lock before consuming the code. A concurrent pause
+    // takes the exclusive side before it locks the installation and codes.
+    tx.query_opt(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended(client_id,17041))
+         FROM psina.extension_trust WHERE client_id=$1",
+        &[&id],
+    )
+    .await?;
     let code = tx
         .query_opt(
             "DELETE FROM psina.oidc_codes WHERE verifier=$1 AND client_id=$2 AND redirect_uri=$3

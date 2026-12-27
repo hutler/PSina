@@ -8,6 +8,10 @@ on:
       candidate:
         required: true
         type: string
+      development:
+        type: boolean
+        default: false
+        description: Build the M17 debug binary instead of consuming an RC artifact
 permissions:
   contents: read
 
@@ -40,8 +44,26 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: ./.github/actions/candidate
+        if: ${{ !inputs.development }}
         with:
           candidate: ${{ inputs.candidate }}
+      - name: Build and freeze the M17 development binary
+        if: inputs.development
+        id: development
+        env:
+          SOURCES: ${{ hashFiles('adapters/**', 'examples/**', 'scripts/rc/products.json') }}
+        run: |
+          test "$ECOSYSTEM_CANDIDATE" = "M17-$ECOSYSTEM_OS"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$SOURCES"
+          cargo build --locked --quiet --bin psina --example lab-cert
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import {createHash} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          const bin='target/debug/psina'+(process.platform==='win32'?'.exe':'');
+          console.log('binary='+createHash('sha256').update(readFileSync(bin)).digest('hex'));
+          console.log('sources='+process.env.SOURCES);
+          JS
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: hutler/Lode
@@ -94,10 +116,12 @@ jobs:
           cat adapters/shnir/{driver.rs,legacy.inc} > shnir-old/crates/shnir-ops/examples/shnir_lab.rs
           cat adapters/shnir/{driver.rs,managed.inc} > shnir/crates/shnir-ops/examples/shnir_lab.rs
           node scripts/ecosystem-fixtures.mjs
-      - name: Build lab certificates and product binaries against locked dependencies
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Build only the certificate fixture alongside the frozen RC
+        if: ${{ !inputs.development }}
+        run: cargo build --locked --quiet --example lab-cert
+      - name: Build product binaries against locked dependencies
         run: |
-          npm ci --no-audit --no-fund --ignore-scripts
-          cargo build --locked --quiet --example lab-cert
           cargo build --manifest-path potask-old/Cargo.toml --locked --quiet -p potask-store --example legacy
           cargo build --manifest-path potask/Cargo.toml --locked --quiet -p potask-store --example psina
           cargo build --manifest-path shnir-old/Cargo.toml --locked --quiet -p shnir-ops --example shnir_lab
@@ -107,21 +131,31 @@ jobs:
           npm --prefix product/web run build
           cargo build --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter
           cargo test --manifest-path product/Cargo.toml --locked --quiet -p smelter --bin smelter --no-run
-          node scripts/rc/assert.mjs
-      - name: Exercise one PSina session across four real stores
-        run: node scripts/test-ecosystem.mjs
-      - name: Verify that the tested candidate is unchanged
+      - name: Verify the RC after building products
+        if: ${{ !inputs.development }}
+        run: node scripts/rc/assert.mjs
+      - name: Verify the development binary after building products
+        if: inputs.development
+        env:
+          EXPECTED: ${{ steps.development.outputs.binary }}
         run: |
-          node scripts/rc/assert.mjs
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import {createHash} from 'node:crypto';
           import {readFileSync} from 'node:fs';
+          const bin='target/debug/psina'+(process.platform==='win32'?'.exe':'');
+          assert.equal(createHash('sha256').update(readFileSync(bin)).digest('hex'),process.env.EXPECTED);
+          JS
+      - name: Exercise one PSina session across four real stores
+        run: node scripts/test-ecosystem.mjs
+      - name: Check shared T165 evidence and reject unsafe data
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
           import {join} from 'node:path';
-          const {RUNNER_TEMP:temp,GITHUB_SHA:commit,ECOSYSTEM_OS:os}=process.env;
+          const {RUNNER_TEMP:temp,GITHUB_SHA:commit,ECOSYSTEM_OS:os,ECOSYSTEM_CANDIDATE:candidate}=process.env;
           const read=path=>JSON.parse(readFileSync(join(temp,path),'utf8'));
-          const hash=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
-          const pkg=read('rc/trusted/index.json').packages[os];
           const r=read('ecosystem.json'),fixtures=read('ecosystem-fixtures.json');
           // Inspect before printing diffs. The report may contain public IDs,
           // hashes and labels, never tokens, login data, dumps or environment values.
@@ -134,10 +168,26 @@ jobs:
               safe(v));
           };
           assert.ok(safe(r) && safe(fixtures),'Unsafe ecosystem evidence');
-          assert.ok(r.T165 && r.commit===commit && r.os===os && r.candidate==='RC-'+os &&
-            r.psinaSha256===pkg.binarySha256 && !r.checks.privateDataDisclosed &&
+          assert.ok(r.T165===true && r.commit===commit && r.os===os && r.candidate===candidate &&
+            r.checks.privateDataDisclosed===false && r.checks.syncMs<=10000 &&
             r.checks.oneSession && r.checks.crossClientDenials===12 && r.checks.remainingRights===0);
           assert.deepEqual(r.fixtures,fixtures);
+          JS
+      - name: Verify that the tested candidate is unchanged
+        if: ${{ !inputs.development }}
+        run: |
+          node scripts/rc/assert.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const {RUNNER_TEMP:temp,ECOSYSTEM_OS:os}=process.env;
+          const read=path=>JSON.parse(readFileSync(join(temp,path),'utf8'));
+          const hash=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+          const pkg=read('rc/trusted/index.json').packages[os];
+          const r=read('ecosystem.json');
+          assert.ok(r.candidate==='RC-'+os && r.psinaSha256===pkg.binarySha256);
           const delivery=join(temp,'rc','delivery');
           assert.equal(hash(join(delivery,'manifest.json')),pkg.manifestSha256);
           const files=new Map(read('rc/delivery/manifest.json').files.map(f=>[f.path,f.sha256]));
@@ -155,9 +205,70 @@ jobs:
           }
           JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !inputs.development }}
         with:
           name: Ecosystem-${{ inputs.os }}
           path: |
             ${{ runner.temp }}/ecosystem.json
             ${{ runner.temp }}/ecosystem-fixtures.json
+          if-no-files-found: error
+      - name: Verify the M17 binary and product revisions and minimize the report
+        if: inputs.development
+        env:
+          EXPECTED: ${{ steps.development.outputs.binary }}
+          ORIGINAL: ${{ steps.development.outputs.sources }}
+          SOURCES: ${{ hashFiles('adapters/**', 'examples/**', 'scripts/rc/products.json') }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const {RUNNER_TEMP:temp,ECOSYSTEM_OS:os,EXPECTED,ORIGINAL,SOURCES}=process.env;
+          const hash=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+          const r=JSON.parse(readFileSync(join(temp,'ecosystem.json')));
+          assert.equal(r.candidate,'M17-'+os);
+          assert.match(ORIGINAL,/^[a-f0-9]{64}$/);
+          assert.equal(SOURCES,ORIGINAL);
+          assert.equal(hash('target/debug/psina'+(process.platform==='win32'?'.exe':'')),EXPECTED);
+          assert.equal(r.psinaSha256,EXPECTED);
+          const catalog='scripts/rc/products.json';
+          const {products}=JSON.parse(readFileSync(catalog));
+          assert.deepEqual(Object.keys(r.versions).sort(),products.map(p=>p.product).sort());
+          assert.equal(products.length,4);
+          for(const {product,version,revision,tree,adapter} of products){
+            const built=r.versions[product];
+            assert.deepEqual([built.base,built.tree,built.version.split('+')[0]],[revision,tree,version]);
+            assert.match(built.sha256,/^[a-f0-9]{64}$/);
+            const patch=product==='lode'?'core':product==='smelter'?'server':'store';
+            assert.equal(built.patch,hash(adapter+'/'+patch+'.patch'));
+          }
+          const fixtures={};
+          for(const [name,path] of Object.entries({
+            qaPackage:'product/crates/smelter/src/server/channels/tests.rs',
+            reportImport:'shnir/crates/shnir-ops/examples/shnir_lab.rs'
+          })){
+            const {original,modified}=r.fixtures[path];
+            assert.match(original,/^[a-f0-9]{64}$/);
+            assert.equal(modified,hash(path));
+            assert.notEqual(original,modified);
+            fixtures[name]={original,modified};
+          }
+          delete r.chain.revision.path;
+          delete r.chain.build.package;
+          const report={...r,fixtures,development:true,run:process.env.GITHUB_RUN_ID,
+            sourcesSha256:SOURCES,catalogSha256:hash(catalog)};
+          const dir=join(temp,'m17');
+          mkdirSync(dir);
+          const save=(file,data)=>writeFileSync(join(dir,file),JSON.stringify(data,null,2)+'\n',{flag:'wx'});
+          save('ecosystem.json',report);
+          save('ecosystem-fixtures.json',fixtures);
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.development
+        with:
+          name: M17-Ecosystem-${{ inputs.os }}
+          path: |
+            ${{ runner.temp }}/m17/ecosystem.json
+            ${{ runner.temp }}/m17/ecosystem-fixtures.json
           if-no-files-found: error

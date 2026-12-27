@@ -278,6 +278,11 @@ BEGIN
         THEN RETURN '{"error":"invalid_request"}'; END IF;
     ELSIF op IN ('extensions/installations/{id}/apply','extensions/installations/{id}/plan',
                   'extensions/installations/{id}/status') THEN
+        IF writing THEN
+            PERFORM pg_advisory_xact_lock(hashtextextended(x.client_id,17041))
+                FROM psina.extension_installations x JOIN psina.installations i ON i.id=x.installation_id
+                WHERE x.installation_id=inst AND i.studio_id=studio;
+        END IF;
         SELECT x.* INTO e FROM psina.extension_installations x JOIN psina.installations i ON i.id=x.installation_id
             WHERE i.studio_id=studio AND x.installation_id=inst FOR UPDATE OF x,i;
         IF NOT FOUND OR NOT (admin OR psina.project_owner(actor,e.project_id)) THEN RETURN '{"error":"denied"}'; END IF;
@@ -287,6 +292,11 @@ BEGIN
         IF token IS NULL THEN RETURN '{"error":"invalid_request"}'; END IF;
         content_hash:=sha256(convert_to(jsonb_build_array(op,body)::text,'UTF8'));
         PERFORM pg_advisory_xact_lock(hashtextextended(actor||token::text,0));
+        -- Lock acquisition may have outlasted the original MFA window.
+        IF NOT EXISTS (SELECT FROM psina.sessions s WHERE s.id=sid AND psina.session_allowed(s.id)
+            AND s.mfa BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp())
+        THEN RETURN '{"error":"mfa_required"}'; END IF;
+        IF admin AND NOT psina.extension_admin(actor,studio) THEN RETURN '{"error":"denied"}'; END IF;
         SELECT * INTO prior FROM psina.extension_receipts r WHERE r.actor_id=actor AND r.idempotency_key=token;
         IF FOUND THEN
             IF prior.fingerprint<>content_hash THEN RETURN '{"error":"idempotency_mismatch"}'; END IF;
