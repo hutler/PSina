@@ -6,17 +6,39 @@ on:
 permissions:
   contents: read
 jobs:
-  ecosystem:
+  profile:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2022]
-    uses: ./.github/workflows/m16-products.yml
-    with:
-      activity: true
-      development: true
-      os: ${{ matrix.os }}
-      candidate: M17-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: F20 timing and outage
+        env:
+          ACTIVITY_QUICK: '1'
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/a20-load"
+          sha256sum activity/*.mjs tests/activity/load.mjs > "$RUNNER_TEMP/a20-load/sha256.txt"
+          node tests/activity/load.mjs
+          sha256sum --check "$RUNNER_TEMP/a20-load/sha256.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: A20-Profile-${{ matrix.os }}
+          path: ${{ runner.temp }}/a20-load/
+          if-no-files-found: error
   activity:
     strategy:
       fail-fast: false

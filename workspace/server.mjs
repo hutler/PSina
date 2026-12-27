@@ -275,7 +275,7 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
           if (select) session.project = result.data.project;
           if(activity){
             result.data.activity=true;
-            if(!select && !url.search && session.selection===currentSelection)session.project=result.data.project;
+            if(!select && !url.search && session.selection===currentSelection)session.project=result.data.project??undefined;
           }
           result.csrf = session.csrf;
           result.account = account;

@@ -13,25 +13,27 @@ const allowed=(c,b)=>b.studio===c.studio && b.project===c.project && c.installat
 export function channel(product,now=Date.now){
   const binding=validateBinding(product.binding);
   const receipts=new WeakMap();
-  const generation=()=>product.generation?.()??1;
+  const generation=ctx=>product.generation?.(ctx.person)??1;
+  const sessionKey=randomBytes(32);
   function issue(ctx,operation,events){
     live(ctx);
     need(allowed(ctx,binding) && ['read','open'].includes(operation) && events.length>0 && events.length<=100);
     const capability=Object.freeze({});
     receipts.set(capability,{principal:context(ctx),operation,events:[...events],until:now()+30000,
-      generation:generation(),current:ctx.live});
+      generation:generation(ctx),current:ctx.live});
     return capability;
   }
   async function consume(capability,ctx,operation,events,signal){
     const proof=receipts.get(capability);
     receipts.delete(capability);
     const valid=()=>proof && proof.current()===true && ctx.live()===true && !signal.aborted &&
-      proof.principal===context(ctx) && proof.generation===generation() && now()<proof.until &&
+      proof.principal===context(ctx) && proof.generation===generation(ctx) && now()<proof.until &&
       allowed(ctx,binding) && proof.operation===operation;
     need(valid() && proof.events.length===events.length && events.every((e,i)=>e===proof.events[i] &&
       e.project_id===binding.project && e.installation_id===binding.installation &&
       e.object_type===types[binding.source] && Object.isFrozen(e)));
-    const input={binding,person:ctx.person,events:Object.freeze([...events]),operation,signal};
+    const session=createHmac('sha256',sessionKey).update(ctx.session).digest('hex');
+    const input={binding,person:ctx.person,session,events:Object.freeze([...events]),operation,signal};
     const ids=await product.resolve(input);
     need(valid() && Array.isArray(ids) && ids.length<=events.length);
     const result=new Set(ids);
