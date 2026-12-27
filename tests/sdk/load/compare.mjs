@@ -1,4 +1,4 @@
-// Compare a limited plan before and after the stock configuration. A passing
+// Compare a function-local plan before and after the stock configuration. A passing
 // repeat cannot override a failed job step or count as acceptance evidence.
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
@@ -13,7 +13,7 @@ const lines=['### T227 · diagnostic only','',
 let binary,lastEnd=0;
 const failed=[];
 for(const [folder,planner,position] of [
-  ['first','join4',1],['','default',2],['compare','join4',3]
+  ['first','check1',1],['','default',2],['compare','check1',3]
 ]){
   const report=read(join(RUNNER_TEMP,folder,'a22-load','report.json'));
   assert.ok(report.diagnostic && report.acceptance===false && report.separateGenerator===false);

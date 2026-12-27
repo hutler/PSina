@@ -56,10 +56,10 @@ jobs:
           cargo build --locked --bin psina --example lab-cert
           cargo fmt --all -- --check
           cargo test --locked --bin psina adapter::tests
-      - name: T227 limited join planning on a fresh machine
+      - name: T227 function-local check plan on a fresh machine
         run: |
           mkdir "$RUNNER_TEMP/first"
-          RUNNER_TEMP="$RUNNER_TEMP/first" node tests/sdk/load/run.mjs join4
+          RUNNER_TEMP="$RUNNER_TEMP/first" node tests/sdk/load/run.mjs check1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled() && steps.build.outcome == 'success'
         with:
@@ -75,15 +75,15 @@ jobs:
           name: A22-load-${{ matrix.os }}
           path: ${{ runner.temp }}/a22-load/
           if-no-files-found: error
-      - name: Repeat on the same runner with limited join planning
+      - name: Repeat the function-local check plan on the same runner
         if: always() && !cancelled() && steps.build.outcome == 'success'
         run: |
           mkdir "$RUNNER_TEMP/compare"
-          RUNNER_TEMP="$RUNNER_TEMP/compare" node tests/sdk/load/run.mjs join4
+          RUNNER_TEMP="$RUNNER_TEMP/compare" node tests/sdk/load/run.mjs check1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled() && steps.build.outcome == 'success'
         with:
-          name: A22-join4-${{ matrix.os }}
+          name: A22-check1-${{ matrix.os }}
           path: ${{ runner.temp }}/compare/a22-load/
           if-no-files-found: error
       - name: Check both repetitions and record reference failures

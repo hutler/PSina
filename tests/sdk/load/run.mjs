@@ -18,7 +18,7 @@ if(durationRun)check(['core','combined'].includes(series),'unknown_series');
 const profile=durationRun?profiles.hosted:diagnostic;
 const seconds=profile.duration+profile.warmup;
 const planner=durationRun?'default':process.argv[2]??'default';
-check(process.argv.length<=3 && ['default','join4'].includes(planner),'unknown_planner');
+check(process.argv.length<=3 && ['default','join4','check1'].includes(planner),'unknown_planner');
 async function beforeMigration(db){
   // Only the disposable issuer's runtime role. No changes to the migrator,
   // file database, installed software, shared server or user configuration.
@@ -124,7 +124,8 @@ async function observe(db){
 // queues in both profiles, skipping a tick if the observer is still busy.
 async function contention(db){
   const {rows:[row]}=await db.admin.query(`WITH active AS MATERIALIZED (
-    SELECT pid,wait_event_type='Lock' AS locked,
+    SELECT pid,wait_event_type='Lock' AS locked,wait_event_type,
+      application_name='psina-adapter' AS pool,
       CASE WHEN query LIKE 'SELECT psina.files_rpc(%' THEN 'files'
            WHEN query LIKE 'SELECT psina.adapter_rpc(%' THEN 'adapter' ELSE 'other' END AS rpc,
       extract(epoch FROM clock_timestamp()-query_start)*1000 AS ms
@@ -133,6 +134,12 @@ async function contention(db){
     count(*) FILTER(WHERE locked)::int AS locked,
     count(*) FILTER(WHERE rpc='files')::int AS files,
     count(*) FILTER(WHERE rpc='adapter')::int AS adapter,
+    count(*) FILTER(WHERE rpc='adapter' AND pool)::int AS tagged,
+    count(*) FILTER(WHERE rpc='adapter' AND wait_event_type IS NULL)::int AS runnable,
+    count(*) FILTER(WHERE rpc='adapter' AND wait_event_type='IO')::int AS io,
+    count(*) FILTER(WHERE rpc='adapter' AND wait_event_type='LWLock')::int AS lightweight,
+    (SELECT coalesce(sum(autoanalyze_count),0)::int FROM pg_stat_user_tables
+      WHERE schemaname='psina') AS autoanalyzed,
     coalesce(max(ms) FILTER(WHERE rpc='adapter'),0)::int AS adapterMs,
     coalesce(max(ms) FILTER(WHERE rpc='files'),0)::int AS filesMs,
     count(*) FILTER(WHERE locked AND EXISTS(
@@ -195,6 +202,14 @@ async function measure(name,lab,files){
   const clientCert=pem('cert'),clientKey=pem('key');
   const hash=sha(readFileSync(lab.service)),runId=randomUUID();
   const fixture=await seed(db.admin,readFileSync(join(db.root,'factor-key')),readFileSync(clientCert),combined);
+  // A/B only in short, disposable clusters. Keep stream locking and every
+  // grant predicate intact. The long profile always tests the shipped SQL.
+  if(planner==='check1'){
+    await db.admin.query('ALTER FUNCTION psina.check_adapter(text,jsonb,bytea) SET join_collapse_limit=1');
+    const {rows:[row]}=await db.admin.query(`SELECT 'join_collapse_limit=1'=ANY(proconfig) AS configured
+      FROM pg_proc WHERE oid='psina.check_adapter(text,jsonb,bytea)'::regprocedure`);
+    check(row.configured,'unexpected_check_plan');
+  }
   const ticket={...fixture,runId,binarySha256:hash,mode:'a22',issuer:lab.base,adapter:lab.adapterBase,
     caSha256:sha(lab.ca),peerSha256:sha(readFileSync(clientCert))};
   const transfers=combined && await prepareTransfers(files,out,profile);
