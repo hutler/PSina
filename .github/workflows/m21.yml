@@ -65,24 +65,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $uri='https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
-          $file=Join-Path $env:RUNNER_TEMP ubuntu.tar.gz
-          curl.exe -fsSL --retry 3 --max-time 120 $uri -o $file
-          if((Get-FileHash $file).Hash -ne 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'){throw 'base'}
-          wsl.exe --import pilot C:\pilot $file --version 1
-          if($LASTEXITCODE){throw 'WSL import'}
-      - name: Install Linux dependencies in WSL
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          wsl.exe -d pilot -u root --exec bash /mnt/c/m21packages/setup.sh
+          $PSNativeCommandUseErrorActionPreference=$true
+          $dir=Join-Path $env:RUNNER_TEMP m21packages
+          $file=Join-Path $dir qemu.exe
+          curl.exe -fsSL --retry 3 --max-time 180 https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe -o $file
+          if((Get-FileHash $file -Algorithm SHA512).Hash -ne 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8'){throw 'QEMU'}
+          7z x -y "-o$dir/qemu" $file
+          & "$dir/qemu/qemu-system-x86_64.exe" --version
+          python tests/messenger/initramfs.py
       - name: T211 isolate Linux service on Ubuntu
         if: runner.os == 'Linux'
         run: bash tests/messenger/setup.sh
       - name: Verify the isolated issuer and homeserver
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           foreach($file in Get-ChildItem messenger/*.mjs,tests/messenger/*.mjs){ node --check $file.FullName }

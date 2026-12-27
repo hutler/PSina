@@ -10,7 +10,8 @@ from pathlib import Path
 os.umask(0o077)
 with tempfile.TemporaryDirectory(prefix="psina-matrix-") as root:
     os.chdir(root)
-    options = json.loads(sys.stdin.readline())
+    if "options" not in globals():
+        options = json.loads(sys.stdin.readline())
     Path("client.secret").write_text(options.pop("secret"), encoding="ascii")
     Path("authority.pem").write_text(options.pop("ca"), encoding="ascii")
     os.environ["SSL_CERT_FILE"] = str(Path("authority.pem").resolve())

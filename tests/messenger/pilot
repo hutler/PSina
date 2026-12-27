@@ -1,0 +1,15 @@
+#!/bin/sh
+set -ex
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t tmpfs -o mode=1777 tmp /tmp
+modprobe e1000
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+# No default route. The two endpoints on 10.0.2.2 reach the runner's loopback.
+export PYTHONPATH=/wheels
+export PYTHONDONTWRITEBYTECODE=1
+exec /python/bin/python3.12 -u /guest.py

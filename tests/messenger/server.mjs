@@ -6,6 +6,7 @@ import {once} from 'node:events';
 import {homedir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {profile} from '../../messenger/profile.mjs';
+import {guest} from './guest.mjs';
 
 export const random=()=>randomBytes(32).toString('hex');
 export async function call(base,path,token,body,method=body?'POST':'GET'){
@@ -56,16 +57,17 @@ export async function withSynapse(ctx,element,test){
   };
   const script=readFileSync(new URL('./server.py',import.meta.url)).toString('base64');
   const python=['-c',"import base64;exec(base64.b64decode('"+script+"'))"];
-  const child=process.platform==='win32'?
-    spawn('wsl.exe',['-d','pilot','-u','pilot','--exec','/home/pilot/psina-synapse/bin/python',...python],{windowsHide:true,cwd:'C:\\'}):
+  const vm=process.platform==='win32';
+  const child=vm?await guest(config,port):
     spawn(homedir()+'/psina-synapse/bin/python',python);
   let log='';
   for(const stream of [child.stderr,child.stdout])stream.on('data',data=>{log=(log+data.toString()).slice(-80000);});
   child.stdin.on('error',()=>{});
   const done=once(child,'close');
-  child.stdin.write(JSON.stringify(config)+'\n');
+  if(!vm)child.stdin.write(JSON.stringify(config)+'\n');
   try{
-    for(let i=0;i<240;i++){
+    const deadline=Date.now()+(vm?180000:60000);
+    while(Date.now()<deadline){
       if(child.exitCode!==null)break;
       try{
         const res=await call(base,'/_matrix/client/versions');
@@ -76,7 +78,10 @@ export async function withSynapse(ctx,element,test){
           console.log('Synapse 1.167.1 ready');
           return await test({base,...account});
         }
-      }catch(error){if(!error.cause?.code?.startsWith('ECONN'))throw error;}
+      }catch(error){
+        if(!error.cause?.code?.startsWith('ECONN') &&
+          !(vm && (error.cause?.code==='UND_ERR_SOCKET'||error.name==='TimeoutError')))throw error;
+      }
       await delay(250);
     }
     throw Error('synapse_start');
@@ -87,12 +92,15 @@ export async function withSynapse(ctx,element,test){
       'ValueError','TypeError','not supported','PKCE','invalid_client','invalid_grant','failed to verify',
       'authlib','oidc_providers','trusted_key_servers','Error during startup','ConnectionLost','Traceback',
       'invalid_request','Unable to get','Config is missing','registration','attribute requirement',
-      'Invalid JSON','Unable to find','Unauthorized','missing_token','missing_claim','invalid_claim'];
+      'Invalid JSON','Unable to find','Unauthorized','missing_token','missing_claim','invalid_claim',
+      'Kernel panic','not found','cannot open','modprobe','stty','ip addr','python3.12','could not',
+      'libstdc++','libgcc','libexpat','libcrypt','libz.so','Error loading','Failed to','qemu-system'];
     console.log(JSON.stringify({process:child.exitCode,diagnostics:hints.filter(h=>log.includes(h)),
       frames:[...log.matchAll(/([A-Za-z_]+\.py)", line (\d+)/g)].slice(-8).map(m=>m[1]+':'+m[2])}));
     throw error;
   }finally{
-    child.stdin.end('\n');
+    if(vm)child.kill();
+    else child.stdin.end('\n');
     const timer=setTimeout(()=>child.kill(),16000);
     await done;
     clearTimeout(timer);

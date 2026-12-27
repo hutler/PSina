@@ -9,7 +9,7 @@ PSina — самостоятельный сервер управления иг�
 
 **Ветка разработки M21.** [Пилот Matrix](docs/MESSENGER.md) подключает Element Web к PSina через Synapse. [Регламент оператора](docs/MESSENGER-OPERATIONS.md) описывает привязку, отзыв и возврат к локальному входу.
 
- [Личная лента](docs/ACTIVITY.md) объединяет доступные события [файлового сервиса](docs/FILES.md), POTaskUHA, Lode, Smelter и Shnir на [рабочем столе](docs/WORKSPACE.md). Для работы ленты нужны [подключения источников](docs/ACTIVITY-PRODUCTS.md) и отдельный профиль портала. Файловый сервис [устанавливают отдельно](docs/FILES-INSTALL.md) и подключают через [реестр M17](docs/EXTENSIONS-REGISTRY.md). [ТЗ](docs/EXTENSIONS.md), [план M17–M22](docs/EXTENSIONS-PLAN.md) и [программа приёмки](docs/EXTENSIONS-ACCEPTANCE.md) описывают дальнейшие этапы. Расширения не входят в 1.0.0-rc.1.
+[Личная лента](docs/ACTIVITY.md) объединяет доступные события [файлового сервиса](docs/FILES.md), POTaskUHA, Lode, Smelter и Shnir на [рабочем столе](docs/WORKSPACE.md). Для работы ленты нужны [подключения источников](docs/ACTIVITY-PRODUCTS.md) и отдельный профиль портала. Файловый сервис [устанавливают отдельно](docs/FILES-INSTALL.md) и подключают через [реестр M17](docs/EXTENSIONS-REGISTRY.md). [ТЗ](docs/EXTENSIONS.md), [план M17–M22](docs/EXTENSIONS-PLAN.md) и [программа приёмки](docs/EXTENSIONS-ACCEPTANCE.md) описывают дальнейшие этапы. Расширения не входят в 1.0.0-rc.1.
 
 **Этапы M13–M15.** В [Shnir](docs/SHNIR.md) отдельно проверяются сводка, исходные данные и приём событий. В [Smelter](docs/SMELTER.md) доступ зависит от проекта, действия и текущего пакета канала. Для четырёх адаптеров предусмотрены [диагностика и смена ключей](docs/OPERATIONS.md), [копирование, восстановление и откат](docs/RECOVERY.md).
 

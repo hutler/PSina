@@ -1,4 +1,4 @@
-"""Download verified Linux wheels outside WSL. Keep dependency resolution out of the pilot."""
+"""Download verified Linux wheels. Keep dependency resolution out of the pilot."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -6,16 +6,20 @@ import json
 import os
 import subprocess
 
-root = Path("C:/m21packages") if os.name == "nt" else Path(os.environ["RUNNER_TEMP"]) / "m21packages"
+root = Path(os.environ["RUNNER_TEMP"]) / "m21packages"
 root.mkdir()
 packages = json.loads(Path(__file__).with_name("wheels.json").read_text(encoding="utf-8"))
 if os.name == "nt":
+    debian = "https://deb.debian.org/debian/dists/trixie/main/installer-amd64/20250803+deb13u8/images/netboot/debian-installer/amd64/"
+    packages.extend([
+        {"file": "linux", "sha256": "14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed", "url": debian+"linux"},
+        {"file": "initrd.gz", "sha256": "8931fe75c6fefc90009f833afd6bb52d10e6f30d9723664eeee5f4258a7eabc3", "url": debian+"initrd.gz"}])
     packages.append({"file": "python.tar.gz", "sha256": "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad",
         "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"})
 
 def fetch(row):
     filename = row["file"]
-    if not (filename == "python.tar.gz" or (filename.endswith(".whl") and Path(filename).name == filename
+    if not (filename in ("python.tar.gz", "initrd.gz", "linux") or (filename.endswith(".whl") and Path(filename).name == filename
             and row["url"].startswith("https://files.pythonhosted.org/packages/"))):
         raise ValueError("filename")
     dest = root / filename
@@ -27,5 +31,3 @@ def fetch(row):
 with ThreadPoolExecutor(8) as pool:
     list(pool.map(fetch, packages))
 print("Verified packages", len(packages))
-if os.name == "nt":
-    (root / "setup.sh").write_bytes(Path(__file__).with_name("setup.sh").read_bytes().replace(b"\r\n", b"\n"))
