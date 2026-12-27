@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signing = KeyPair::generate()?;
     save("adapter-ca.pem", adapters.self_signed(&signing)?.pem())?;
     let issuer = Issuer::new(adapters, signing);
-    for name in ["a", "b", "c", "d", "e", "f"] {
+    for name in ["a", "b", "c", "d", "e", "f", "g"] {
         let mut leaf = CertificateParams::new(Vec::<String>::new())?;
         // All peers share the same subject. Only the exact leaf identifies a peer.
         leaf.distinguished_name

@@ -45,12 +45,20 @@ async function setup({lab,owner,product,artists,project}){
 async function changeProvider({lab,artist,owner},providers){
   const provider=providers.alpha;
   await provision(lab,owner,provider);
+  const args=['policy','*','mfa','local,alpha'];
+  assert.equal((await owner.client.post('external-approve',{args})).status,200);
+  assert.equal(lab.command('external',...args).applied,true);
+  provider.setUser({sub:'tide-artist'});
   const flow=async(client,purpose)=>{
     const {state,flow,callback}=await begin(lab,client,provider,purpose);
     const cb=await exchange(callback,lab.ca,'GET',{Cookie:flow});
     assert.equal(cb.status,303);
+    assert.ok(cb.headers.location==='/account?external='+state);
     const headers={Cookie:[flow,client.cookie].filter(Boolean).join('; ')};
-    assert.equal((await client.post('external-review',{state},headers)).status,200);
+    const review=await client.post('external-review',{state},headers);
+    assert.equal(review.status,200);
+    assert.ok(review.body.login===artist.login && review.body.subject==='tide-artist' &&
+      review.body.purpose===purpose && review.body.issuer===provider.config.issuer);
     assert.equal((await client.post('external-finish',{state,confirm:true},headers)).status,200);
   };
   await flow(artist.client,'link');
@@ -58,6 +66,7 @@ async function changeProvider({lab,artist,owner},providers){
   await flow(client,'login');
   const info=await client.post('sessions');
   assert.equal(info.status,200);
+  assert.equal(info.body.devices.find(d=>d.current)?.method,'alpha');
   assert.ok(info.body.login===artist.login && client.cookie!==artist.client.cookie);
   return {id:artist.id,client};
 }
@@ -73,7 +82,7 @@ async function exercise(ctx,peers){
     const article={id:'readme',title:'Прибой'};
     wiki.wiki.put(article);
     await wiki.grant();
-    const source=await wiki.source();
+    const source=await wiki.source('g');
     const db=new DatabaseSync(':memory:');
     cleanup.push(()=>db.close());
     const journal=createJournal(db);

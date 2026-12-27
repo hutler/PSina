@@ -128,13 +128,13 @@ export async function start(ctx,installation,name,cleanup){
     await transition('disabled',4);
     assert.notEqual((await read()).status,200);
   }
-  async function source(){
+  async function source(readerName='d'){
     const host='127.0.0.1';
     const listener=await app.wiki.listen({protocol:'1.1.0',host,port:0,cert:pem('cert'),key:pem('key'),
-      ca:pem('adapter-ca'),clientFingerprint:fingerprint(pem('d-cert'))});
+      ca:pem('adapter-ca'),clientFingerprint:fingerprint(pem(readerName+'-cert'))});
     cleanup.push(()=>listener.close());
     const remote=remoteSource({origin:'https://'+host+':'+listener.port,binding:app.wiki.binding,
-      cert:pem('d-cert'),key:pem('d-key'),ca:lab.ca,serverFingerprint:fingerprint(pem('cert'))});
+      cert:pem(readerName+'-cert'),key:pem(readerName+'-key'),ca:lab.ca,serverFingerprint:fingerprint(pem('cert'))});
     cleanup.push(()=>remote.close());
     return remote;
   }

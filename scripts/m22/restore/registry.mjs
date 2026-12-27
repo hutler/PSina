@@ -104,6 +104,14 @@ function acknowledge({event_id,generation,sequence,pending}){
     ({request_id,version,outcome:action==='apply'?'confirmed':'revoked'}))};
 }
 
+async function deniedLogin(lab,site,person,status,error){
+  const attempt=await site.rp.start();
+  const reply=await exchange(attempt.url,lab.ca,'GET',{Cookie:person.client.cookie});
+  assert.equal(reply.status,status);
+  assert.ok(!reply.headers.location);
+  assert.deepEqual(JSON.parse(reply.raw),{error});
+}
+
 export function registryRestore({step,fresh,restoreIssuer}){
   return withWorkspace(async({lab,people,first,second,north,portal})=>{
     const {owner,admin,lead,anna,ilya,newstaff}=people;
@@ -176,13 +184,27 @@ export function registryRestore({step,fresh,restoreIssuer}){
         const drained=await first.sync(),renewed=await second.sync();
         assert.ok(drained.generation>stale.generation && renewed.generation>late.generation);
         assert.ok(!drained.assignments.length && !renewed.assignments.length);
+        step('registry_oidc_clients');
         const person=await fresh(lab,anna);
-        await first.login(person,403);
+        // Pause disables this client before the issuer can evaluate a user's
+        // membership. The authorization endpoint must refuse the client itself.
+        await deniedLogin(lab,first,person,400,'invalid_request');
+        const {rows}=await db.admin.query(`SELECT e.installation_id,e.state,c.enabled,
+          EXISTS (SELECT FROM psina.oidc_codes x WHERE x.client_id=c.client_id) AS code,
+          EXISTS (SELECT FROM psina.oidc_grants g WHERE g.client_id=c.client_id
+            AND g.revoked_at IS NULL) AS live
+          FROM psina.extension_installations e JOIN psina.oidc_clients c USING(client_id)
+          WHERE e.installation_id=$1`,[first.installation]);
+        assert.deepEqual(rows,[{installation_id:first.installation,state:'paused',enabled:false,code:false,live:false}]);
         const newToken=await second.login(person);
         assert.equal((await b.check(renewed)).allowed,false);
         assert.equal((await b.check(renewed,{access_token:newToken})).allowed,false);
         assert.equal((await north.rp.userinfo(await north.login(person))).sub,anna.id);
         const leadNow=await fresh(lab,lead);
+        // The same active North client must return access_denied for Tide's
+        // lead, who has no North membership. Both denials forbid a redirect.
+        await deniedLogin(lab,north,leadNow,403,'access_denied');
+        step('registry_restored_permissions');
         assert.equal((await access(leadNow,'matrix',{project:'tide',subject:anna.id})).rights.length,0);
         const route='extensions/installations/wiki-one/status';
         await api(lab,await fresh(lab,admin))(route,{},403);
@@ -193,6 +215,7 @@ export function registryRestore({step,fresh,restoreIssuer}){
     });
     return {...timings,installations:3,receipts:sealed.counts,registryMatched:true,pausedPreserved:true,
       blockedLoginDenied:true,oldAdminDenied:true,deferredJumpDenied:true,staleAcksDenied:2,
-      layoutReplayedOnce:true,revokedRights:0,northPreserved:true,simulatedProductProjection:true};
+      pausedClientRejected:400,otherProjectDenied:403,layoutReplayedOnce:true,revokedRights:0,
+      northPreserved:true,simulatedProductProjection:true};
   });
 }
