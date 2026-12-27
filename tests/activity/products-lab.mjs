@@ -138,9 +138,17 @@ export function files(){
     function measure(stage,fn){
       return async(...args)=>{
         const start=performance.now();
-        let success=false;
-        try{const result=await fn(...args);success=true;return result;}
-        finally{console.log(JSON.stringify({stage,success,ms:Math.round(performance.now()-start)}));}
+        let success=false,delay;
+        const samples={};
+        const poll=stage==='decision'?setInterval(async()=>{
+          const {rows}=await lab.db.admin.query(`SELECT state,wait_event_type,wait_event,
+            CASE WHEN query LIKE '%psina.files_rpc%' THEN 'decision' ELSE 'other' END AS op
+            FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND state <> 'idle'`);
+          const tag=rows.map(r=>[r.op,r.state,r.wait_event_type,r.wait_event].join('/')).join(',')||'none';
+          samples[tag]=(samples[tag]||0)+1;
+        },40):null;
+        try{const result=await fn(...args);success=true;if(stage==='decision')delay=Date.now()-result.checkedAt;return result;}
+        finally{clearInterval(poll);console.log(JSON.stringify({stage,success,ms:Math.round(performance.now()-start),delay,samples}));}
       };
     }
     const product=filesProduct({...ctx,feed:{...feed,current:measure('current',feed.current)},
