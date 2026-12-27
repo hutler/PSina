@@ -8,6 +8,9 @@ export function profile({issuer,clientId,secretPath,element}){
   if(!/^[A-Za-z0-9_-]{43}$/.test(clientId) || !secretPath)throw Error('client');
   return {
     enable_registration:false,allow_guest_access:false,
+    // Synapse 1.167.1 invalidates newly written keys on external_ids PUT
+    // but can retain a removed reverse lookup. Always consult the store.
+    caches:{per_cache_factors:{get_user_by_external_id:0}},
     sso:{client_whitelist:[element+'/']},
     oidc_providers:[{
       idp_id:'psina',idp_name:'PSina',issuer,client_id:clientId,client_secret_path:secretPath,
