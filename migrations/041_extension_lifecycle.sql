@@ -338,3 +338,38 @@ REVOKE ALL ON FUNCTION psina.extension_admin(text,text),psina.extension_register
     psina.extension_change(psina.extension_installations,text,uuid,text,boolean,jsonb,uuid,boolean),
     psina.extension_call(bytea,bytea,text,jsonb,text) FROM PUBLIC,psina_app,psina_auditor,psina_dispatch;
 GRANT EXECUTE ON FUNCTION psina.extension_call(bytea,bytea,text,jsonb,text) TO psina_app;
+
+-- Emergency console action. A system withdrawal must not impersonate a
+-- person, nor depend on an online peer. Normal acknowledgements still work.
+CREATE TABLE psina.extension_withdrawals (
+    request_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    publisher_id text COLLATE "C" NOT NULL REFERENCES psina.extension_publishers,
+    installation_id text COLLATE "C" NOT NULL REFERENCES psina.extension_installations,
+    generation bigint NOT NULL,
+    happened_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE FUNCTION psina.withdraw_publisher() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    e psina.extension_installations;
+BEGIN
+    FOR e IN SELECT x.* FROM psina.extension_installations x JOIN psina.service_types t USING(product)
+        WHERE t.publisher_id=NEW.publisher_id AND x.state IN ('active','verified')
+        ORDER BY x.installation_id FOR UPDATE OF x
+    LOOP
+        UPDATE psina.installations SET status='disabled',version=version+1 WHERE id=e.installation_id;
+        UPDATE psina.extension_installations SET state='paused',generation=generation+1
+            WHERE installation_id=e.installation_id;
+        DELETE FROM psina.extension_proposals WHERE installation_id=e.installation_id;
+        INSERT INTO psina.extension_withdrawals(publisher_id,installation_id,generation)
+            VALUES(NEW.publisher_id,e.installation_id,e.generation+1);
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER withdraw_publisher AFTER UPDATE OF enabled ON psina.extension_publishers
+    FOR EACH ROW WHEN (OLD.enabled AND NOT NEW.enabled) EXECUTE FUNCTION psina.withdraw_publisher();
+CREATE TRIGGER freeze_extension_withdrawals BEFORE UPDATE OR DELETE OR TRUNCATE ON psina.extension_withdrawals
+    FOR EACH STATEMENT EXECUTE FUNCTION psina.immutable_service_record();
+REVOKE ALL ON psina.extension_withdrawals FROM PUBLIC,psina_app,psina_auditor,psina_dispatch;
+REVOKE ALL ON FUNCTION psina.withdraw_publisher() FROM PUBLIC,psina_app,psina_auditor,psina_dispatch;

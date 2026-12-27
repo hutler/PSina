@@ -6,6 +6,27 @@ on:
 permissions:
   contents: read
 jobs:
+  ecosystem:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    uses: ./.github/workflows/m16-products.yml
+    with:
+      development: true
+      os: ${{ matrix.os }}
+      candidate: M17-${{ matrix.os }}
+  compatibility:
+    uses: ./.github/workflows/m00.yml
+    with:
+      frozen: false
+  recovery:
+    uses: ./.github/workflows/m15.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      frozen: false
   baseline:
     runs-on: ${{ matrix.os }}
     strategy:

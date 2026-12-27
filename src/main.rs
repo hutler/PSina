@@ -47,6 +47,7 @@ async fn run() -> Result<(), &'static str> {
                 Some(
                     "extension-admin"
                         | "extension-publisher"
+                        | "extension-distrust"
                         | "extension-stage"
                         | "extension-prepare"
                 )

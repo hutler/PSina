@@ -276,15 +276,18 @@ pub(super) async fn token(
         .ok_or(GRANT)?;
     let nonce: &str = code.get(0);
     let session: &str = code.get(1);
-    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM coalesce(external_auth,created)))::bigint,login_factor,gen_random_uuid()::text,external_mfa
+    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM coalesce(external_auth,created)))::bigint,login_factor,gen_random_uuid()::text,external_mfa,
+        psina.extension_expiry($2,principal_id,id)
         FROM psina.sessions WHERE id=$1::text::uuid AND epoch=psina.live_epoch(principal_id)
         AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
-        AND psina.session_allowed(id) AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa) FOR SHARE",&[&session]).await?.ok_or(GRANT)?;
+        AND psina.session_allowed(id) AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa) FOR SHARE",&[&session,&id]).await?.ok_or(GRANT)?;
     let sub: &str = row.get(0);
     let sid: &str = row.get(3);
     let time = now()?;
     let authenticated: i64 = row.get(1);
-    let expiry = (time + 300).min(authenticated + 28800);
+    let expiry = (time + 300)
+        .min(authenticated + 28800)
+        .min(row.get::<_, Option<i64>>(5).unwrap_or(i64::MAX));
     if expiry <= time {
         return Err(GRANT);
     }

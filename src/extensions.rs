@@ -149,6 +149,21 @@ pub async fn console(
             .map_err(|_| DENIED)?;
             (json!({"publisher_id":name}), "extension.publisher", None)
         }
+        (Some("extension-distrust"), [name]) => {
+            let name = name.to_str().ok_or(BAD)?;
+            let changed = tx.execute(
+                "UPDATE psina.extension_publishers SET enabled=false WHERE publisher_id=$1 AND enabled",
+                &[&name],
+            ).await.map_err(|_| DENIED)?;
+            if changed != 1 {
+                return Err(DENIED);
+            }
+            (
+                json!({"publisher_id":name,"enabled":false}),
+                "extension.distrust",
+                None,
+            )
+        }
         (Some("extension-stage"), [path]) => {
             (stage(&tx, Path::new(path)).await?, "extension.stage", None)
         }

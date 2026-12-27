@@ -356,6 +356,32 @@ async function noLiveRights(ctx, site) {
   assert.equal(rows.length, 0);
 }
 
+async function expireAndReturn(ctx, site) {
+  stage = 'membership-expiry';
+  const { lab, product } = ctx;
+  const add = seconds => lab.db.migrator.query(`
+    INSERT INTO psina.memberships(id,studio_id,principal_id,project_id,role,basis,ends_at)
+    SELECT gen_random_uuid()::text,studio_id,id,$2,'lead','direct',
+        clock_timestamp()+make_interval(secs=>$3) FROM psina.principals WHERE id=$1
+    RETURNING floor(extract(epoch FROM ends_at))::bigint AS deadline`, [product.id, project, seconds]);
+  const { rows: [{ deadline }] } = await add(6);
+  const begin = async () => {
+    const start = await site.rp.start();
+    const response = await exchange(start.url, lab.ca, 'GET', { Cookie: product.client.cookie });
+    assert.ok([302,303].includes(response.status));
+    return [start, response.headers.location];
+  };
+  const current = await site.rp.finish(...await begin());
+  assert.ok(current.claims.exp <= Number(deadline));
+  const late = await begin();
+  await sleep(6200);
+  await site.denied(product, 403);
+  await add(120);
+  await assert.rejects(site.rp.finish(...late));
+  await assert.rejects(site.rp.userinfo(current.accessToken));
+  await site.login(product);
+}
+
 async function exercise(ctx, a, b) {
   const { lab, artist, product, owner } = ctx;
   assert.notEqual(a.clientId, b.clientId);
@@ -421,8 +447,9 @@ async function exercise(ctx, a, b) {
   await noLiveRights(ctx, b);
   await verifyLogout(ctx, b, second.token, 'active');
   await b.denied(artist, 403);
-  await b.login(owner);
+  const ownerToken = await b.login(owner);
   assert.equal((await second.check(await b.sync())).allowed, false);
+  await expireAndReturn(ctx, b);
 
   stage = 'audit';
   const { rows } = await lab.db.migrator.query(`
@@ -437,8 +464,19 @@ async function exercise(ctx, a, b) {
     [owner.id]);
   const expired = await ctx.lead(path('apply'), { ...narrowed, expected_version: 4, plan_digest, ...key() }, 403);
   assert.equal(expired.reason, 'mfa_required');
+  stage = 'publisher-withdrawal';
+  lab.command('extension-distrust', 'acme');
+  await assert.rejects(b.rp.userinfo(ownerToken));
+  await b.denied(owner);
+  const withdrawn = await lab.db.migrator.query(`
+    SELECT e.state,e.generation FROM psina.extension_installations e
+    JOIN psina.extension_withdrawals w USING(installation_id,generation) WHERE e.installation_id=$1`,
+    [b.installation]);
+  assert.equal(withdrawn.rowCount, 1);
+  assert.equal(withdrawn.rows[0].state, 'paused');
+  assert.equal(Number(withdrawn.rows[0].generation), 5);
   return { withdrawalMs, auditRows: rows.length, isolatedClients: true, revoked: true, rotation: true,
-    loginOnly: true, staleAckRejected: true, narrowed: true };
+    loginOnly: true, staleAckRejected: true, narrowed: true, expiredDenied: true, publisherWithdrawn: true };
 }
 
 // Carry a real pending owner bootstrap over 037. A complete four-product fixture
