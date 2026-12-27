@@ -94,6 +94,7 @@
   };
   let context, csrf, account, page = 'overview', epoch = 0, pending, opener;
   let polling = false;
+  let stopActivity;
   const valid = id => /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(id);
   const channels = new BroadcastChannel('psina-workspace');
   const linkIds = ['requests','profile','security'];
@@ -132,6 +133,7 @@
     view.removeAttribute('aria-busy');
   }
   function clear(keepSession = false) {
+    stopActivity?.();
     invalidate();
     dismiss(false);
     context = null;
@@ -229,6 +231,7 @@
     project.value = ready()?.id ?? '';
   }
   function load(selected) {
+    stopActivity?.();
     dismiss(false);
     message('Загружаем рабочий стол…');
     view.replaceChildren();
@@ -257,6 +260,7 @@
   };
   function navigate(next) {
     if (!context) return;
+    stopActivity?.();
     invalidate();
     message();
     page = next;
@@ -336,6 +340,7 @@
     return node;
   }
   function overview() {
+    stopActivity?.();
     const cards = ordered();
     const visible = cards.filter(c => !context.preferences.hidden.includes(c.id));
     const action = button('Настроить', customize, 'customize', '', 'settings');
@@ -360,6 +365,192 @@
       empty.id = 'empty';
       view.append(empty);
     }
+    if (context.activity === true) activity();
+  }
+
+  // Separate lifetime from the catalog. Invalidation removes every protected
+  // row before another project, page or browser session can replace it.
+  function activity() {
+    const endpoint = api + '/activity';
+    const owner = context;
+    const project = owner.project;
+    const sources = new Map([
+      ['files',['Файлы','studio.files','С вами поделились файлом']],
+      ['potask',['POTaskUHA','potaskuha','Вам назначена задача']],
+      ['lode',['Lode','lode','Появилась ревизия']],
+      ['smelter',['Smelter','smelter','Сборка доступна для QA']],
+      ['shnir',['Shnir','shnir','Обновлена сводка']],
+    ]);
+    const date = new Intl.DateTimeFormat('ru-RU',{day:'numeric', month:'short',hour:'2-digit',minute:'2-digit'});
+    const root = el('section',null,'','activity');
+    root.setAttribute('aria-labelledby','activity-title');
+    const title = el('h2','Моя лента','','activity-title');
+    const total = el('span',null,'','activity-count');
+    total.setAttribute('aria-live','polite');
+    total.setAttribute('aria-atomic','true');
+    const filter = el('select',null,'','activity-source');
+    const widgets = el('div',null,'','activity-widgets');
+    const restore = button('Вернуть виджеты', () => {
+      hidden.clear();
+      updateWidgets();
+      focus(filter);
+    },'activity-restore','tertiary','refresh');
+    const note = el('p',null,'','activity-note');
+    note.setAttribute('role','status');
+    const list = el('ol',null,'','activity-list');
+    const start = button('В начало',() => read(source,null,true),'activity-first','tertiary','up');
+    const next = button('Далее',() => read(source,after,true),'activity-next');
+    next.append(icon('arrow'));
+    filter.onchange = () => read(filter.value,null,true);
+    root.append(box('caption',box('row',title,total),box('row',restore,field('Источник',filter))),
+      widgets,note,list,box('actions',start,next));
+    view.append(root);
+
+    const hidden = new Set();
+    let source = '', cursor, after, data, controller, deadline, timer;
+    function owns(c) {
+      return controller === c && context === owner && root.isConnected && !document.hidden;
+    }
+    function reset(text) {
+      clearTimeout(deadline);
+      data = after = null;
+      list.replaceChildren();
+      widgets.replaceChildren();
+      filter.replaceChildren(new Option('Все источники',''));
+      filter.disabled = true;
+      start.hidden = next.hidden = restore.hidden = true;
+      total.textContent = '';
+      note.textContent = text;
+    }
+    stopActivity = () => {
+      stopActivity = null;
+      controller?.abort();
+      controller = null;
+      clearInterval(timer);
+      reset('');
+      root.remove();
+    };
+    function updateWidgets() {
+      widgets.replaceChildren();
+      restore.hidden = true;
+      if (!data) return;
+      for (const [key,[name,product]] of sources) {
+        const count = data.counts[key];
+        if (!count) continue;
+        if (hidden.has(key)) {
+          restore.hidden = false;
+          continue;
+        }
+        const select = button(null,() => read(key === source ? '' : key,null,true));
+        select.append(glyph(product),el('span',name),el('strong',count));
+        select.setAttribute('aria-pressed',String(key === source));
+        const hide = button(null,() => {
+          hidden.add(key);
+          updateWidgets();
+          focus(restore);
+        },null,'square tertiary','close');
+        hide.setAttribute('aria-label','Скрыть виджет «' + name + '»');
+        const row = box('widget',select,hide);
+        row.dataset.source = key;
+        widgets.append(row);
+      }
+    }
+    function render(result, move) {
+      const entries = [...sources].filter(([key]) => result.counts[key]);
+      const old = document.activeElement;
+      const refocus = root.contains(old);
+      const changed = !data || JSON.stringify(data.counts) !== JSON.stringify(result.counts);
+      const rowsChanged = !data || JSON.stringify(data.items) !== JSON.stringify(result.items);
+      data = result;
+      after = data.next;
+      if (changed) {
+        filter.replaceChildren(new Option('Все источники',''), ...options(entries.map(([key,[name]])=>[key,name])));
+        filter.value = source;
+        filter.disabled = !entries.length;
+        updateWidgets();
+      }
+      if (rowsChanged) {
+        list.replaceChildren();
+        for (const item of data.items) {
+          const [name,product,subject] = sources.get(item.source);
+          const time = el('time',date.format(new Date(item.occurred_at)));
+          time.dateTime = item.occurred_at;
+          const row = el('li');
+          row.dataset.source = item.source;
+          const open = button(null,() => openEvent(item.id));
+          open.append(glyph(product),box('event-text',el('strong',subject),el('small',name)),time,icon('arrow'));
+          row.append(open);
+          list.append(row);
+        }
+      }
+      if (total.textContent !== String(result.total)) total.textContent = String(result.total);
+      const state = result.items.length ? '' : 'Пока нет доступных событий.';
+      if (note.textContent !== state) note.textContent = state;
+      start.hidden = !cursor;
+      next.hidden = !after;
+      if (!dialog.open && (move || (refocus && (!old.isConnected || old.hidden)))) focus(title);
+    }
+    function validate(value) {
+      if (!value || !Number.isSafeInteger(value.total) || value.total < 0 ||
+          !Array.isArray(value.items) || value.items.length > 50 || value.items.length > value.total ||
+          !(value.next === null || (typeof value.next === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value.next))) ||
+          !value.counts || Object.entries(value.counts).some(([key,n]) =>
+            !sources.has(key) || !Number.isSafeInteger(n) || n < 0) ||
+          new Set(value.items.map(x => x.id)).size !== value.items.length ||
+          value.items.some(x => !sources.has(x.source) || (source && source !== x.source) ||
+            !value.counts[x.source] || typeof x.id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(x.id) ||
+            typeof x.occurred_at !== 'string' || !Number.isFinite(Date.parse(x.occurred_at)))) throw Error();
+    }
+    async function read(key = source, position = cursor, move = false, hint = '') {
+      if (!root.isConnected || document.hidden || context !== owner) return;
+      controller?.abort();
+      const c = controller = new AbortController();
+      source = key;
+      cursor = position;
+      if (move || !data) reset('Проверяем события…');
+      const body = { project, ...(source && { source }), ...(cursor && { cursor }) };
+      const began = performance.now();
+      try {
+        const result = await request(endpoint,'POST',body,AbortSignal.any([c.signal, AbortSignal.timeout(3800)]));
+        if (!owns(c)) return;
+        if (performance.now()-began>3800) throw Error();
+        validate(result.data);
+        if ((source && !result.data.counts[source]) || (cursor && !result.data.items.length)) {
+          return read('',null,true);
+        }
+        render(result.data,move);
+        if (hint) note.textContent = hint;
+        clearTimeout(deadline);
+        deadline = setTimeout(() => reset('Проверяем события…'), Math.max(0,9000-(performance.now()-began)));
+      } catch (error) {
+        if (!owns(c)) return;
+        if (error.status === 403 && cursor) return read(source,null,true,'Список изменился. Открыта первая страница.');
+        if ([401,403].includes(error.status)) return failure(error);
+        reset('Не удалось проверить события. ');
+        note.append(button('Повторить',() => read('',null,true),'activity-retry','tertiary','refresh'));
+      } finally { if (controller === c) controller = null; }
+    }
+    async function openEvent(id) {
+      if (!root.isConnected || context !== owner || document.hidden) return;
+      controller?.abort();
+      const c = controller = new AbortController();
+      reset('Проверяем доступ…');
+      try {
+        const result = await request(endpoint + '/open','POST',{project,id},
+          AbortSignal.any([c.signal,AbortSignal.timeout(3800)]));
+        if (!owns(c)) return;
+        const path = result.data.url;
+        if (typeof path !== 'string' || !/^\/go\/[A-Za-z0-9_-]{43}$/.test(path)) throw Error();
+        clear(true);
+        location.assign(path);
+      } catch (error) {
+        if (!owns(c)) return;
+        if (error.status === 401) return signIn('Войдите заново.');
+        read('',null,true,'Событие недоступно. Список обновлён.');
+      } finally { if (controller === c) controller = null; }
+    }
+    timer = setInterval(() => { if (!controller) read(); },4200);
+    read();
   }
 
   function retryDialog(error, retry) {

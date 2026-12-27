@@ -158,7 +158,7 @@ async function portal(lab){
     clientId:pair.client_id,clientSecret:pair.client_secret};
   let server;
   return {origin,secret:pair.client_secret,
-    async start(){assert.ok(!server);server=await startWorkspace(options);},
+    async start(activity){assert.ok(!server);server=await startWorkspace({...options,activity});},
     async stop(){if(server)await server.close();server=null;}};
 }
 

@@ -2,6 +2,9 @@ name: PSina release ecosystem
 on:
   workflow_call:
     inputs:
+      activity:
+        type: boolean
+        default: false
       os:
         required: true
         type: string
@@ -148,6 +151,17 @@ jobs:
           JS
       - name: Exercise one PSina session across four real stores
         run: node scripts/test-ecosystem.mjs
+      - name: T204 to T207 exercise the five activity sources
+        if: inputs.development && inputs.activity
+        run: |
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          node tests/activity/products.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.development && inputs.activity
+        with:
+          name: A20-Products-${{ inputs.os }}
+          path: ${{ runner.temp }}/a20/products.json
+          if-no-files-found: error
       - name: Check shared T165 evidence and reject unsafe data
         run: |
           node --input-type=module <<'JS'

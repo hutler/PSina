@@ -62,7 +62,7 @@ async function core(issuer, ca, token, method, route, body) {
   return {status:upstream.statusCode, result};
 }
 
-export async function startWorkspace({origin, issuer, clientId, clientSecret, cert, key, ca,
+export async function startWorkspace({origin, issuer, clientId, clientSecret, cert, key, ca, activity,
   host = '127.0.0.1'}) {
   const here = serviceOrigin(origin);
   validate(here.hostname !== serviceOrigin(issuer).hostname);
@@ -158,10 +158,41 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
         sessions.delete(id);
         return reject(401);
       }
+      // Resolve the authoritative subject and current installation set on
+      // both sides of a feed read. The browser never supplies either.
+      async function scope(project,selection) {
+        const live=()=>sessions.get(id)===session && session.until>Date.now() &&
+          session.selection===selection && session.project===project;
+        validate(activity && live() && typeof project==='string' && /^[A-Za-z0-9_-]{1,96}$/.test(project));
+        const {status,result}=await core(issuer,ca,session.token,'GET','workspace?project='+project);
+        validate(status===200 && live() && result.data.person.id===session.subject &&
+          result.data.project===project);
+        const installations=result.data.cards.filter(c=>c.can_open && c.state==='active').map(c=>c.id);
+        return {studio:activity.studio,person:session.subject,session:id,project,installations,live};
+      }
       if (get && /^\/go\/[A-Za-z0-9_-]{43}$/.test(req.url)) {
         const jump = session.jump;
         if (!jump || jump.path !== req.url || jump.until <= Date.now()) return reject(403);
         delete session.jump;
+        if(jump.activity){
+          try{
+            const ctx=await scope(jump.project,jump.selection);
+            const target=await activity.open(ctx,jump.activity);
+            validate(target.installation===jump.installation);
+            const data=Buffer.from(JSON.stringify({project:jump.project,installation:target.installation}));
+            const current=await core(issuer,ca,session.token,'POST','workspace/open',data);
+            validate(current.status===200 && ctx.live() && jump.until>Date.now());
+            if(target.view){
+              const {summary}=await import('./summary.mjs');
+              validate(ctx.live());
+              return send(200,'text/html; charset=utf-8',summary(target.view));
+            }
+            const base=new URL(current.result.data.url);
+            const location=new URL(target.path,base);
+            validate(base.protocol==='https:' && base.href===base.origin+'/' && base.origin===location.origin);
+            return send(303,'text/plain','',{Location:location.href});
+          }catch{return reject(403);}
+        }
         const current = await core(issuer,ca,session.token,'POST','workspace/open',jump.body);
         if (sessions.get(id) !== session || session.selection !== jump.selection ||
             session.until <= Date.now() || jump.until <= Date.now() || current.status !== 200 ||
@@ -181,6 +212,24 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
         const headers = {'Set-Cookie':[cookie(sessionCookie,'',0),cookie(attemptCookie,'',0)]};
         await rp.revoke(session.token).catch(() => {});
         return json(200,{schema_version:1,request_id:randomUUID(),state:'ok',reason:'ok',data:{},account},headers);
+      }
+      if(activity && req.method==='POST' &&
+          ['/api/v1/workspace/activity','/api/v1/workspace/activity/open'].includes(req.url)){
+        const open=path.endsWith('/open');
+        const input=JSON.parse((await bytes(req,2048)).toString('utf8'));
+        const fields=open?['project','id']:['project','cursor','source','limit'];
+        validate(input && Object.keys(input).every(k=>fields.includes(k)));
+        const {project}=input,selection=session.selection;
+        try{
+          const ctx=await scope(project,selection);
+          const result=open?await activity.open(ctx,input.id):await activity.page(ctx,input);
+          const latest=await scope(project,selection);
+          validate(JSON.stringify(latest.installations)===JSON.stringify(ctx.installations));
+          if(!open)return json(200,{schema_version:1,request_id:randomUUID(),state:'ok',reason:'ok',data:result});
+          session.jump={path:'/go/'+random(),selection,project,activity:input.id,
+            installation:result.installation,until:Date.now()+30000};
+          return json(200,{schema_version:1,request_id:randomUUID(),state:'ok',reason:'ok',data:{url:session.jump.path}});
+        }catch{return reject(sessions.get(id)===session?403:401);}
       }
       let route = routes.get(req.method + ' ' + path);
       if (req.method === 'POST' &&
@@ -224,6 +273,10 @@ export async function startWorkspace({origin, issuer, clientId, clientSecret, ce
         if (status === 200) {
           validate(result.data.person.id === session.subject);
           if (select) session.project = result.data.project;
+          if(activity){
+            result.data.activity=true;
+            if(!select && !url.search && session.selection===currentSelection)session.project=result.data.project;
+          }
           result.csrf = session.csrf;
           result.account = account;
         } else if (status === 403 && !select && !url.search) {
