@@ -1,0 +1,67 @@
+[
+  {
+    "schema_major": 1,
+    "event_id": "ev-1",
+    "installation_id": "files-a",
+    "project_id": "tide",
+    "stream_id": "s-0",
+    "sequence": 1,
+    "object_type": "share",
+    "object_id": "obj-0",
+    "object_version": 1,
+    "kind": "share.created",
+    "occurred_at": "2026-12-27T09:00:00Z"
+  },
+  {
+    "schema_major": 1,
+    "event_id": "ev-2",
+    "installation_id": "potask-a",
+    "project_id": "tide",
+    "stream_id": "s-1",
+    "sequence": 1,
+    "object_type": "task",
+    "object_id": "obj-1",
+    "object_version": 1,
+    "kind": "task.created",
+    "occurred_at": "2026-12-27T09:00:00Z"
+  },
+  {
+    "schema_major": 1,
+    "event_id": "ev-3",
+    "installation_id": "lode-a",
+    "project_id": "tide",
+    "stream_id": "s-2",
+    "sequence": 1,
+    "object_type": "revision",
+    "object_id": "obj-2",
+    "object_version": 1,
+    "kind": "revision.created",
+    "occurred_at": "2026-12-27T09:00:00Z"
+  },
+  {
+    "schema_major": 1,
+    "event_id": "ev-4",
+    "installation_id": "smelter-a",
+    "project_id": "tide",
+    "stream_id": "s-3",
+    "sequence": 1,
+    "object_type": "build",
+    "object_id": "obj-3",
+    "object_version": 1,
+    "kind": "build.created",
+    "occurred_at": "2026-12-27T09:00:00Z"
+  },
+  {
+    "schema_major": 1,
+    "event_id": "ev-5",
+    "installation_id": "shnir-a",
+    "project_id": "tide",
+    "stream_id": "s-4",
+    "sequence": 1,
+    "object_type": "summary",
+    "object_id": "obj-4",
+    "object_version": 1,
+    "kind": "summary.created",
+    "occurred_at": "2026-12-27T09:00:00Z"
+  }
+]
