@@ -6,6 +6,7 @@ export function check(value) {
   if(!value) throw Object.assign(Error('POTaskUHA access denied'),{code:'denied'});
 }
 
+const reads=new Set(['task.get','task.list','task.search','attachment.get']);
 const allowed=new Map([
   ['task.get',['task_id']], ['task.list',[]], ['task.search',['q','suggest']],
   ['attachment.get',['task_id','attachment_id','preview']],
@@ -38,12 +39,16 @@ export function bridge({installation,call,team_id}) {
     check(r.ok && r.mode===mode);
   }
   async function signIn(site,login) {
-    const {client,rp,project,local_project,links}=site;
+    const {client,rp,project,local_project,links,clientId,issuer}=site;
     const {accessToken,claims}=login;
     const subject=claims.sub;
     const local_id=links.get(subject)?.local_id;
     const start=epoch;
-    check(local_id && site.installation===installation && (await rp.userinfo(accessToken)).sub===subject);
+    // login must be the verified result of this registered web client's finish().
+    // userinfo alone identifies the person, not the intended client.
+    check(local_id && site.installation===installation && issuer && claims.iss===issuer &&
+      clientId && claims.azp===clientId && typeof claims.sid==='string' && claims.sid &&
+      Number.isSafeInteger(claims.exp) && (await rp.userinfo(accessToken)).sub===subject);
     const target={object_type:'team',object_id:team_id,operation:'team.tasks'};
     const belongs=r=>r.principal_id===subject && r.local_id===local_id && r.project_id===project &&
       r.local_project===local_project && Object.entries(target).every(([k,v])=>r[k]===v);
@@ -63,12 +68,15 @@ export function bridge({installation,call,team_id}) {
     const initial=new Set(assignments().filter(belongs).map(pin));
     const expires=Math.min(claims.exp*1000,Date.now()+300000);
     let active=true;
-    async function authorize() {
-      const current=()=>active && epoch===start && Date.now()<expires &&
+    async function authorize(until=Math.min(expires,Date.now()+5000)) {
+      const current=()=>active && epoch===start && Date.now()<until &&
+        site.issuer===issuer && site.clientId===clientId && site.installation===installation &&
+        site.project===project && site.local_project===local_project && site.links.get(subject)?.local_id===local_id &&
         assignments().some(r=>belongs(r) && initial.has(pin(r)));
-      const until=Math.min(expires,Date.now()+5000);
-      if(!current() || !await client.check({...target,principal_id:subject,local_id,project_id:project,
-          access_token:accessToken}) || !current() || Date.now()>=until) {
+      try {
+        check(current() && await client.check({...target,principal_id:subject,local_id,project_id:project,
+          access_token:accessToken})===true && current());
+      } catch {
         active=false;
         check(false);
       }
@@ -83,8 +91,12 @@ export function bridge({installation,call,team_id}) {
         check(keys && Object.getPrototypeOf(input)===Object.prototype &&
           Object.keys(input).every(k=>keys.includes(k)));
         const expires_at_ms=await authorize();
-        return call(op,{...input,installation,local_id,subject,project_id:local_project,
+        const result=await call(op,{...input,installation,local_id,subject,project_id:local_project,
           team_id,expires_at_ms,request_id:randomUUID()});
+        // A revocation may race the local read. Reuse its original deadline.
+        // Do not turn a committed mutation into a retryable failure.
+        if(reads.has(op)) await authorize(expires_at_ms);
+        return result;
       }
     };
   }
