@@ -81,21 +81,31 @@ jobs:
         if: runner.os == 'Linux'
         run: bash tests/messenger/setup.sh
       - name: Verify the isolated issuer and homeserver
+        shell: pwsh
+        timeout-minutes: 5
         run: |
-          for file in messenger/*.mjs tests/messenger/*.mjs; do node --check "$file"; done
-          mkdir -p "$RUNNER_TEMP/a21"
-          binary=target/debug/psina
-          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
-          sha256sum "$binary" messenger/*.mjs tests/messenger/* schemas/extensions/messenger.json \
-            workspace/*.mjs workspace/public/* examples/oidc/client.mjs > "$RUNNER_TEMP/a21/inputs.txt"
+          $PSNativeCommandUseErrorActionPreference=$true
+          foreach($file in Get-ChildItem messenger/*.mjs,tests/messenger/*.mjs){ node --check $file.FullName }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/a21"
+          $binary=if($IsWindows){'target/debug/psina.exe'}else{'target/debug/psina'}
+          $paths=Get-ChildItem $binary,messenger/*.mjs,tests/messenger/*,schemas/extensions/messenger.json,workspace/*.mjs,workspace/public/*,examples/oidc/client.mjs -File
+          $paths | ForEach-Object {
+            $path=[IO.Path]::GetRelativePath($PWD.Path,$_.FullName).Replace('\','/')
+            (Get-FileHash $_.FullName).Hash.ToLowerInvariant()+'  '+$path
+          } | Set-Content "$env:RUNNER_TEMP/a21/inputs.txt"
           node tests/messenger/pilot.mjs
       - name: A03 original issuer and existing client regression
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference=$true
           node --test scripts/test-oidc-client.mjs
           node scripts/test-oidc-sql.mjs
           node scripts/test-oidc.mjs
           node scripts/test-oidc-browser.mjs
-          sha256sum --check "$RUNNER_TEMP/a21/inputs.txt"
+          foreach($line in Get-Content "$env:RUNNER_TEMP/a21/inputs.txt"){
+            $sum,$path=$line -split '  ',2
+            if((Get-FileHash $path).Hash -ne $sum){ throw 'changed input' }
+          }
           git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

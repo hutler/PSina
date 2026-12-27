@@ -57,7 +57,7 @@ export async function withSynapse(ctx,element,test){
   const script=readFileSync(new URL('./server.py',import.meta.url)).toString('base64');
   const python=['-c',"import base64;exec(base64.b64decode('"+script+"'))"];
   const child=process.platform==='win32'?
-    spawn('wsl.exe',['-d','pilot','-u','pilot','--exec','/home/pilot/psina-synapse/bin/python',...python],{windowsHide:true}):
+    spawn('wsl.exe',['-d','pilot','-u','pilot','--exec','/home/pilot/psina-synapse/bin/python',...python],{windowsHide:true,cwd:'C:\\'}):
     spawn(homedir()+'/psina-synapse/bin/python',python);
   let log='';
   for(const stream of [child.stderr,child.stdout])stream.on('data',data=>{log=(log+data.toString()).slice(-80000);});

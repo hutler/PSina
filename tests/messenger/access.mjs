@@ -55,6 +55,7 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
   const {base,admin} = server;
   const {anna,ilya,vera} = ctx.people;
   const {alice,bob,member} = users;
+  const deliveries = [];
   const account = mxid => api(base,userPath(mxid),admin);
   const devices = async mxid => {
     const response = await api(base,userPath(mxid)+'/devices',admin);
@@ -93,6 +94,7 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
       }
       const fresh = async () => (await grants(person)).filter(row=>!previous.has(row.sid));
       const before = await fresh();
+      deliveries.push({person,ids:before.map(r=>r.sid)});
       assert.equal(before.length,count);
       check(before.every(row=>!row.revoked),'premature');
       const tokens = sessions.map(s=>({access_token:s.accessToken,
@@ -190,7 +192,7 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
       if (offline) assert.equal(acknowledgements,count);
       return {devices:count,newLogin,changedMs,pendingMs,retryMs,confirmedMs,deviceDenialMs,verifiedMs,recoveredMs,
         confirmed:true,remainingDevices:0,unlinked:true,unlocked:offline,replaySafe:true,
-        queued:after.length,acknowledgements,
+        queued:after.length,acknowledgements,refreshTokens:tokens.filter(t=>t.refresh_token).length,
         successfulCallbacksInWindow:receipts.slice(receiptOffset).filter(r=>r.status === 200).length};
     } finally { await Promise.all(sessions.map(s=>s.close())); }
   }
@@ -203,5 +205,11 @@ export async function access({ctx,browser,server,op,opts,gate,receipts,users}) {
   await closed(bob,true);
   await closed(member,true);
   await closed(alice,false);
-  return {blocked,excluded,rehireDenied:true,shutdown};
+  let delivered=0;
+  for (const {person,ids} of deliveries) {
+    const rows=(await grants(person)).filter(r=>ids.includes(r.sid));
+    check(rows.length===ids.length && rows.every(r=>r.revoked && r.acked),'final_delivery');
+    delivered+=rows.length;
+  }
+  return {blocked,excluded,rehireDenied:true,shutdown,delivered};
 }
