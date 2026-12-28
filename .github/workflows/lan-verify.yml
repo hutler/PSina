@@ -1,7 +1,7 @@
 name: PSina LAN - VDS acceptance
 on:
   push:
-    branches: ['ci/psina-lb0-lan']
+    branches: ['ci/psina-lb0-day']
     paths: ['lan/**', 'scripts/**', '.github/workflows/lan-verify.yml']
 permissions:
   contents: read
@@ -19,16 +19,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 52188918708 --name ubuntu-lan-stage --dir "$RUNNER_TEMP"
-          echo "930e67987ea8ffc1395a8262c35c5d480ffef8ed29da841cd893ef0a9e6d548b  $RUNNER_TEMP/binaries.tar.gz" | sha256sum -c -
+          set -euo pipefail
+          prior="$RUNNER_TEMP/accepted"
+          gh run download 52191107895 --name PSina-LAN-Ubuntu24-x64 --dir "$prior"
+          archive="$prior/PSina-LAN-Ubuntu24-x64.tar.gz"
+          echo "0892f63979690965811c6af8170e6824013e8a35850c1fd45dd1c34d207ceaf0  $archive" | sha256sum -c -
+          tar xzf "$archive" -C "$prior"
+          cd "$prior/PSina-LAN"
+          sha256sum --quiet -c SHA256SUMS
+          sed -i '/^fixture /d' revisions.txt
+          tar cf - bin browser lode potask psina/target psina/node_modules sharilla smelt shnir versions.json revisions.txt | gzip -1 > "$RUNNER_TEMP/binaries.tar.gz"
       - name: Assemble portable kit
         run: bash lan/prepare.sh
       - name: Rehearse on private IPv4 with a separate client
-        run: bash lan/check.sh
+        run: |
+          set -eo pipefail
+          bash lan/check.sh day | tee "$RUNNER_TEMP/launch.log"
+          grep -q 'Лимит работы стенда 16 часов' "$RUNNER_TEMP/launch.log"
+          jq -e --slurpfile ref "$(find "$RUNNER_TEMP/accepted/rehearsal" -name 'six-*.json' -print -quit)" '.sha256 == $ref[0].sha256 and .versions == $ref[0].versions' "$RUNNER_TEMP"/rehearsal/PSina-LAN/psina/target/six-*.json
       - name: Publish only the rehearsed package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: PSina-LAN-Ubuntu24-x64
+          name: PSina-LAN-Day-Ubuntu24-x64
           retention-days: 30
           compression-level: 0
           if-no-files-found: error

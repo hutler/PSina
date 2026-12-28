@@ -101,8 +101,11 @@ export async function operator(context,keep,entry) {
   try{
     console.log('READY '+entry.origin+'  '+pub)
     console.log('Учетные данные только на VDS. Из папки комплекта выполните ./pilot.sh login')
-    console.log('Для штатной остановки выполните ./pilot.sh stop. Лимит сеанса 20 минут.')
-    const end=Date.now()+1200000
-    while(Date.now()<end&&!existsSync(join(files,'stop')))await new Promise(r=>setTimeout(r,500))
+    const day=env.SIX_WINDOW==='day'
+    const duration=(day?16*60:20)*60_000
+    const end=performance.now()+duration
+    console.log('Лимит работы стенда',day?'16 часов':'20 минут','до',new Date(Date.now()+duration).toISOString())
+    console.log('Для штатной остановки выполните ./pilot.sh stop. Данные будут удалены.')
+    while(performance.now()<end&&!existsSync(join(files,'stop')))await new Promise(r=>setTimeout(r,500))
   }finally{unlinkSync(access)}
 }

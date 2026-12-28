@@ -28,7 +28,9 @@ echo '127.0.0.1 localhost' | sudo tee /etc/netns/pilotclient/hosts >/dev/null
 ./pilot.sh plan "$ip" | jq -r .hostsLine | sudo tee -a /etc/hosts >/dev/null
 ./pilot.sh check "$ip"
 if ./pilot.sh plan 0.0.0.0 >/dev/null 2>&1 || ./pilot.sh plan 203.0.113.1 >/dev/null 2>&1; then exit 1; fi
-./pilot.sh start "$ip" &
+mode=start
+if [[ ${1:-} == day ]]; then mode=day; fi
+./pilot.sh "$mode" "$ip" &
 pid=$!
 for i in {1..180}; do
   test -s session/operator.json && break
@@ -40,9 +42,18 @@ client() { sudo -n ip netns exec pilotclient runuser -u "$USER" -- "$@"; }
 client python3 -I -B session/client/open.py "$ip" --check
 client python3 -I -B session/client/pilot.py check --direct-ip --ip "$ip" --ca session/client/ca.pem
 client curl --noproxy '*' -ksSf "https://$ip:8450/" --pinnedpubkey "sha256//$(jq -r .spki session/client/server.json)" | grep -q 'POTaskUHA'
+if [[ $mode == day ]]; then
+  client ./bin/node psina/lan/ci-login.mjs
+fi
 ./pilot.sh stop
 wait "$pid"
 test ! -e session/operator.json
+if [[ $mode == day ]]; then
+  test ! -e session
+  jq -e '.scenario == "pilot" and .success == true' psina/target/six-*.json
+  echo 'PASS day start, client, login and stop'
+  exit 0
+fi
 outcome=0
 ./pilot.sh outage "$ip" || outcome=1
 ./pilot.sh global "$ip" || outcome=1

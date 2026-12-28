@@ -12,8 +12,8 @@ case "${1:-}" in
   login) test -t 1 || { echo 'Local operator terminal required'; exit 1; }
     exec node --input-type=module -e 'import {totp} from "./psina/scripts/account-lab.mjs";import {readFileSync} from "node:fs";const a=JSON.parse(readFileSync("session/operator.json"));console.log("Login",a.login,"Password",a.password,"OTP",totp(a.seed),"seconds",30-Math.floor(Date.now()/1000)%30)' ;;
   stop) test -f session/operator.json && touch session/stop; exit;;
-  start|check|outage|global) ;;
-  *) echo 'Usage: ./pilot.sh {plan|check|start} PRIVATE_IPV4  or  ./pilot.sh {login|stop}';exit 2;;
+  day|start|check|outage|global) ;;
+  *) echo 'Usage: ./pilot.sh {plan|check|start|day} PRIVATE_IPV4  or  ./pilot.sh {login|stop}';exit 2;;
 esac
 test "$(uname -m)" = x86_64
 grep -qx 'ID=ubuntu' /etc/os-release
@@ -23,7 +23,8 @@ for tool in git openssl cmake g++ make tar; do command -v "$tool" >/dev/null || 
 export SIX_LAN_IP="${2:?Private IPv4 required}"
 node psina/lan/profile.mjs server "$SIX_LAN_IP"
 if [[ $1 == check ]]; then exit 0; fi
-if [[ $1 == start ]]; then
+if [[ $1 == start || $1 == day ]]; then
+  export SIX_WINDOW="$1"
   export SIX_EXIT=pilot
   mkdir "$SIX_SESSION" || { echo 'The session directory already exists. Check for an active session.'; exit 1; }
   trap 'rm -f -- session/operator.json session/stop session/client/server.json session/client/ca.pem session/client/open.py session/client/pilot.py; rmdir session/client session 2>/dev/null || true' EXIT
