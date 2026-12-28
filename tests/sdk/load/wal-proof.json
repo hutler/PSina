@@ -1,11 +1,16 @@
 {
-  "run": 52170289134,
-  "commit": "e02eaf0c581e19d28230a0150e31f122053beb0a",
+  "run": 52188005626,
+  "commit": "8f3049b8eab4b5c9c94e4fa2a8ef0411e332c76f",
   "archives": {
-    "T227-wal-combined-natural-1-windows-2022": "10519c8bacc9169670089f06d4b25f86d048abec473cb60e4e3672f9234c3cf4",
-    "T227-wal-core-forced-1-windows-2022": "64890774a261f0703284c6acc84da732975cbba4930cd5b13d89ba15152e30b0",
-    "T227-wal-core-natural-1-ubuntu-24.04": "5dba3f3cc7d73f2f78dae70e4ed00fcc0ed47f955e7ac6feb289ca4c68ef1aee",
-    "T227-wal-core-natural-1-windows-2022": "73edfb28e1e9211cf2044796c54384c01230d39d1f147f1889ef858ba79c7a37",
-    "T227-wal-core-natural-2-windows-2022": "abd032b167ba0b32714175aedb3555393bc54e9cb363b94c9501ecd2b615176c"
+    "T227-controls-ubuntu-24.04": "9b50a5e24a07e675b2fdf34f3378c55c6d97fcbc85c3692c58b68aa3a474349b",
+    "T227-controls-windows-2022": "159aa70a028446aae3cf6e97c8709654e07f8e97aac1c126cce99d2f629cced0",
+    "T227-short-ubuntu-24.04": "7c4d84593d292d81325075571bf58da748bfa74765f8c75aef840624b64f635c",
+    "T227-short-windows-2022": "880aa0b979abcaebdbee3f64031974a84cd435516f80e39879e61c77151266be",
+    "T227-wal-combined-natural-1-ubuntu-24.04": "61a3d79860864a08413a44ce81e8c3f478cca003486d90fa07cb2b7181f57813",
+    "T227-wal-combined-natural-1-windows-2022": "15dd20eab7c7c895be7db29e85ff5254c2294e5a82635f1988236ec1c8934cf6",
+    "T227-wal-core-forced-1-windows-2022": "bc7e4a133fd28e77af8f9959288b0686987ecddf51833439025b9493ab724aac",
+    "T227-wal-core-natural-1-ubuntu-24.04": "b8cd909d87a232cba87df816422d935e8c199307ab17812efa62fba270db7bd9",
+    "T227-wal-core-natural-1-windows-2022": "e5d8289fffd2fe7524f8e651421c9a3fe8b8ccc2c39dd4756808be46486c9a93",
+    "T227-wal-core-natural-2-windows-2022": "cb31abdd860bd8fc3297bc738331f3d1ea504df3b712beb738499b0de583f697"
   }
 }

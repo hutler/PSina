@@ -2,7 +2,10 @@
 // fixed diagnostic vocabulary crosses the boundary from the server log.
 const classes={0:['full','tls'],403:['request','dispatch','timeout']};
 const details=['connect','deadlock','sql','empty'];
-const names=['ready',...classes[0],...classes[403],...details];
+// A failed reservation can produce two events. Only the login-specific
+// outcome participates in matching. The SQL false result is supporting data.
+const login=['login_full','login_reserve','login_factor','login_password'];
+const names=['ready',...classes[0],...classes[403],...details,...login,'reservation'];
 const linePattern=new RegExp('^T227 (0|[1-9][0-9]{0,15}) ('+names.join('|')+') (0|[1-9]|[12][0-9]|3[0-2])$');
 const zero=keys=>Object.fromEntries(keys.map(key=>[key,0]));
 const toleranceMs=5;
@@ -64,19 +67,20 @@ export function correlate(logs,samples,start){
   }
   if(counts.ready!==1 || events.find(e=>e.event==='ready').at>start)throw Error('pressure_ready');
   events.sort((a,b)=>a.at-b.at);
-  const windows={0:[],403:[]};
+  const windows={0:[],403:[],login:[]};
   for(const [index,sample] of samples.entries()){
-    if(sample?.kind!=='decision' || (sample.status!==0 && sample.status!==403))continue;
+    const browser=sample?.kind==='login' && sample.status===403;
+    if(!browser && (sample?.kind!=='decision' || (sample.status!==0 && sample.status!==403)))continue;
     const {atMs,latencyMs,status}=sample;
     if(!Number.isFinite(atMs) || atMs<0 || !Number.isFinite(latencyMs) || latencyMs<0 ||
       start+atMs+latencyMs>Number.MAX_SAFE_INTEGER-toleranceMs)throw Error('pressure_sample');
-    windows[status].push({from:start+atMs-toleranceMs,to:start+atMs+latencyMs+toleranceMs,index});
+    windows[browser?'login':status].push({from:start+atMs-toleranceMs,to:start+atMs+latencyMs+toleranceMs,index});
   }
   const byStatus={0:pair(events,windows[0],classes[0]),403:pair(events,windows[403],classes[403])};
   // A nested SQL event and its outer dispatch rejection cannot account for
   // two client responses. Keep these out of both matching pools.
   const nested=Object.fromEntries(details.map(name=>[name,counts[name]]));
-  return {events,counts,byStatus,nested,toleranceMs};
+  return {events,counts,byStatus,login403:pair(events,windows.login,login),nested,toleranceMs};
 }
 
 export function selfTest(){
@@ -109,6 +113,12 @@ export function selfTest(){
   const ties=correlate([ready,row(33,'tls'),row(11,'tls'),row(11,'tls')].join('\n'),
     [sample(0,10,30),sample(0,11),sample(0,11)],start).byStatus[0];
   check(ties.matched===3 && new Set(ties.pairs.map(p=>p[1])).size===3);
+  const simultaneous=correlate([ready,row(10,'reservation'),row(10,'login_reserve'),
+    row(40,'login_full'),row(50,'login_factor')+' private'].join('\n'),
+    [sample(403,10),...[10,11,40,50].map(t=>({...sample(403,t),kind:'login'}))],start);
+  check(simultaneous.login403.matched===2 && simultaneous.login403.unmatchedSamples===2 &&
+    simultaneous.byStatus[403].matched===0 && simultaneous.counts.reservation===1 &&
+    simultaneous.counts.login_factor===0 && !JSON.stringify(simultaneous).includes('private'));
   const crossed=correlate([ready,row(10,'tls'),row(40,'dispatch')].join('\n'),
     [sample(403,10),sample(0,40)],start).byStatus;
   check(crossed[0].matched===0 && crossed[403].matched===0);

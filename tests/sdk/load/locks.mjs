@@ -1,5 +1,6 @@
 // T227 / PSina-nmt. A fresh private issuer, real OIDC grants and application
 // connections kept in explicit transactions so that locks are observable.
+import {race} from './upgrade-race.mjs';
 import {createHash,createHmac} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -85,6 +86,12 @@ async function exercise(lab){
       AND clock_timestamp() AS refreshed FROM psina.adapter_streams WHERE installation_id='load'`,[before]);
     check(row.refreshed,'heartbeat_refresh');
   }
+
+  if(process.argv.includes('--pressure')){
+    const {pressure}=await import('./pressure-queue.mjs');
+    await pressure(lab,fixture,code,channel,alice,initial);
+  }
+  if(process.argv.includes('--race'))await race(db,c=>decide(c,alice,initial,true));
 
   // This fixture value keeps the read branch deterministic even on a slow
   // runner. It affects neither the token lifetime nor the grant timestamps.

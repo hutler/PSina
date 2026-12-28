@@ -1,7 +1,7 @@
 name: PSina M22 combined load
 on:
   push:
-    branches: ['m22/**']
+    branches: ['m22/**', 'ci/t227-048']
     paths:
       - '.github/workflows/m22-load.yml'
       - 'tests/sdk/load/**'
@@ -29,6 +29,7 @@ jobs:
       short: ${{ steps.paths.outputs.short }}
       audit: ${{ steps.paths.outputs.audit }}
       wal: ${{ steps.paths.outputs.wal }}
+      migration: ${{ steps.paths.outputs.migration }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -43,10 +44,14 @@ jobs:
           short=true
           audit=false
           wal=false
+          migration=false
           if [[ "$AUDIT" == true ]]; then
             short=false
             audit=true
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if ! git diff --quiet HEAD^ HEAD -- .github/workflows/m22-load.yml migrations src; then
+              migration=true
+            fi
             if ! git diff --quiet HEAD^ HEAD -- tests/sdk/load/{duration-proof.json,verify-duration.mjs,audit.mjs}; then
               audit=true
             fi
@@ -68,6 +73,7 @@ jobs:
           echo "short=$short" >> "$GITHUB_OUTPUT"
           echo "audit=$audit" >> "$GITHUB_OUTPUT"
           echo "wal=$wal" >> "$GITHUB_OUTPUT"
+          echo "migration=$migration" >> "$GITHUB_OUTPUT"
   wal:
     needs: select
     if: needs.select.outputs.wal == 'true'
@@ -92,6 +98,50 @@ jobs:
         with:
           name: T227-WAL-review
           path: ${{ runner.temp }}/wal-review/
+          if-no-files-found: error
+  migration:
+    needs: select
+    if: needs.select.outputs.migration == 'true' && github.ref == 'refs/heads/ci/t227-048'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Confirm the queued issuer and build without counters
+        run: |
+          git diff --exit-code 3a73f077da8161c1080611b91d8342af7f7c688d HEAD -- src migrations Cargo.toml Cargo.lock build.rs
+          npm ci --no-audit --no-fund --ignore-scripts
+          cargo build --locked --bin psina --example lab-cert
+          cargo test --locked --bin psina
+      - name: Fresh install, conflicts, upgrades and second migration
+        id: migrate
+        run: node tests/extensions/migrate.mjs
+      - name: Check human-only access and revocation on the migrated issuer
+        run: node tests/shnir-detail/issuer.mjs --disposable-test | tee "$RUNNER_TEMP/detail.ndjson"
+      - name: Check Smelter M10 grants and revocation on the migrated issuer
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        run: node scripts/test-smelter-m10.mjs --disposable-test | tee "$RUNNER_TEMP/smelter.ndjson"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        with:
+          name: T227-migration-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/extension-migration.json
+            ${{ runner.temp }}/detail.ndjson
+            ${{ runner.temp }}/smelter.ndjson
           if-no-files-found: error
   audit:
     needs: select
