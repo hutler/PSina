@@ -5,6 +5,8 @@ mod cli;
 mod clock;
 mod config;
 mod database;
+mod extension_trust;
+mod extensions;
 mod external;
 mod oidc;
 mod password;
@@ -39,6 +41,35 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, profile, params @ ..]
+            if matches!(
+                mode.to_str(),
+                Some(
+                    "extension-admin"
+                        | "extension-publisher"
+                        | "extension-distrust"
+                        | "extension-stage"
+                        | "extension-prepare"
+                )
+            ) =>
+        {
+            let config: config::Database = config::read(Path::new(profile))?;
+            let db = config.connect_as("psina_migrator")?;
+            let value = match (mode.to_str(), params) {
+                (Some("extension-prepare"), [file]) => {
+                    extension_trust::prepare(db, Path::new(file)).await?
+                }
+                _ => extensions::console(db, mode, params).await?,
+            };
+            println!("{value}");
+            Ok(())
+        }
+        [mode, file] if mode == "extension-check" => {
+            let bytes = config::local_file(Path::new(file), false)?;
+            let manifest = extensions::manifest(&bytes)?;
+            println!("{manifest}");
+            Ok(())
+        }
         [mode, root] if mode == "provision-local" => provision::prepare(Path::new(root)).await,
         [mode, name, cert, key, ca] if mode == "check-tls" => server::check_tls(
             name.to_str().ok_or("invalid_name")?,
@@ -102,7 +133,7 @@ async fn run() -> Result<(), &'static str> {
             server::serve(config, !tail.is_empty()).await
         }
         _ => Err(
-            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised] | psina oidc-client DB.json web CALLBACK LOGOUT | psina oidc-client DB.json native LOOPBACK | psina oidc-client DB.json disable CLIENT_ID | psina oidc-key DB.json DIR ACTION [KID] | psina oidc-status DB.json | psina external DB.json ACTION ...",
+            "usage: psina migrate DB.json | psina bootstrap DB.json STUDIO LOGIN | psina identify DB.json LOGIN REASON | psina emergency-setup DB.json | psina serve SERVER.json [--supervised] | psina oidc-client DB.json web CALLBACK LOGOUT | psina oidc-client DB.json workspace CALLBACK LOGOUT | psina oidc-client DB.json native LOOPBACK | psina oidc-client DB.json disable CLIENT_ID | psina oidc-key DB.json DIR ACTION [KID] | psina oidc-status DB.json | psina external DB.json ACTION ...",
         ),
     }
 }

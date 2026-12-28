@@ -1,0 +1,135 @@
+name: PSina LAN - pinned binaries
+on:
+  push:
+    paths: [".github/workflows/lan-build.yml", "lan/versions.json", "examples/lab-cert.rs"]
+    branches: ['ci/psina-lb0-lan']
+permissions:
+  contents: read
+
+jobs:
+  six:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      SMELTER_M10_TIDE: '1'
+      SMELTER_M10_JOINT: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: psina
+          fetch-depth: 15
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/POTaskUHA
+          ref: 1e5f57bdc135de52800c3e927d0043395f87238e
+          path: potask
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/UmpaLumpaCDCI
+          ref: d032ffc1b9bbb43c33848447c5c98f19676bfa7c
+          path: smelt
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Shnir
+          ref: be12eae2fc655d8e39cbfab9501d14f5c178cb72
+          path: shnir
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Lode
+          ref: 07e722208c451c1ab961673e7c16f08b0fcc07a7
+          path: lode-joint
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/SHARillA
+          ref: 796a624489bc07588d39d1f3be68f599ddf6693f
+          path: sharilla
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - uses: ./smelt/.github/actions/lode
+      - name: Pin issuer and adapters, verify the released SHARillA package
+        run: |
+          set -euo pipefail
+          for p in psina potask lode-joint smelt shnir sharilla; do echo "$p $(git -C "$p" rev-parse HEAD)"; done
+          git -C psina diff --exit-code ccb3e6372ab0e0a936139588649ee8385984e5bf -- src migrations Cargo.toml Cargo.lock build.rs
+          git -C psina diff --exit-code 45b39e5a1a807c52473dcf004ff3ce23a34bb7ac -- adapters
+          test "$(git -C lode-joint rev-parse HEAD:lode/crates)" = 75902a5097006091c036813b9a53e99230f7c1bc
+          test "$(git -C potask rev-parse HEAD:crates/potask-store)" = 3f126723b2282871f77cfac839677bf5e811c8cb
+          curl --retry 3 -fsSL https://github.com/hutler/SHARillA/releases/download/v0.8.0/SHARillA-LAN-Ubuntu-24.04-x64.tar.gz -o server.tar.gz
+          echo '6c409aaeaadda2facaf32e50c96cb76837375b9928e4dd72644dfb209cc6fc03  server.tar.gz' | sha256sum -c -
+          tar xzf server.tar.gz SHARillA-LAN-Ubuntu-24.04-x64/sharilla
+          echo 'bb3dab1ba2c1d85d906680bab8ea53c1f757566d5e84dc0b150f8b0b451091ac  SHARillA-LAN-Ubuntu-24.04-x64/sharilla' | sha256sum -c -
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          {
+            echo "POTASK_ROOT=$PWD/potask"
+            echo "SMELTER_ROOT=$PWD/smelt"
+            echo "SHNIR_ROOT=$PWD/shnir"
+            echo "LODE_BIN=$PWD/lode-joint/lode/target/debug"
+            echo "SHARILLA_ROOT=$PWD/sharilla"
+            echo "SHARILLA_BINARY=$PWD/SHARillA-LAN-Ubuntu-24.04-x64/sharilla"
+            echo "SMELTER_PLAYWRIGHT=$RUNNER_TEMP/browser/node_modules/playwright-core"
+            echo "SMELTER_CHROME=$(command -v google-chrome)"
+          } >> "$GITHUB_ENV"
+          google-chrome --version
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build unmodified issuer and tracker with the operator launcher
+        run: |
+          set -euo pipefail
+          (cd psina && npm ci --no-audit --no-fund --ignore-scripts && cargo build --locked --example lab-cert --bin psina)
+          (cd potask && npm ci --prefix web --no-audit --no-fund --ignore-scripts && npm run build --prefix web && cargo build --locked --bin potask && test -x target/debug/potask)
+      - name: Verify the tracker LAN policy and the original local flow
+        working-directory: psina
+        run: |
+          set -euo pipefail
+          (cd ../potask && cargo test --locked --bin potask explicit_lan_only)
+          umask 077
+          node "$POTASK_ROOT/tests/psina-web.mjs"
+          node "$POTASK_ROOT/tests/psina-operator.mjs"
+      - name: Build all runtime binaries
+        run: |
+          set -euo pipefail
+          (cd shnir && npm --prefix web ci && npm --prefix web run build && cargo build --locked -p shnir)
+          (cd lode-joint/lode && cargo build --locked --bin lode --bin loded)
+          (cd smelt && npm --prefix web ci && npm --prefix web run build && cargo build --locked --workspace)
+          (cd smelt && cargo test --locked -p smelter --bin smelter --no-run --message-format=json > "$RUNNER_TEMP/seed.json")
+          seed=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="smelter" and .profile.test==true and .executable!=null)|.executable' "$RUNNER_TEMP/seed.json")
+          test -x "$seed"
+          "$seed" --list | grep 'server::channels::tests::psina_seed: test'
+          mkdir -p stage/{bin,sharilla/web/tests,smelt/target/debug,potask/target/debug,psina/target/debug/examples,shnir/target/debug,lode}
+          cp "$seed" stage/smelt/target/debug/seed-test
+          cp psina/target/debug/psina stage/psina/target/debug/
+          cp psina/target/debug/examples/lab-cert stage/psina/target/debug/examples/
+          cp potask/target/debug/potask stage/potask/target/debug/
+          cp shnir/target/debug/shnir stage/shnir/target/debug/
+          cp smelt/target/debug/{smelter,smelter-setup,smelter-agent,smelter-game} stage/smelt/target/debug/
+          cp lode-joint/lode/target/debug/{lode,loded} stage/lode/
+          cp "$(command -v lode)" "$(command -v loded)" stage/bin/
+          cp "$SHARILLA_BINARY" stage/sharilla/
+          cp sharilla/web/tests/lan.mjs stage/sharilla/web/tests/
+          cp -a psina/node_modules stage/psina/
+          cp -a "$SMELTER_PLAYWRIGHT" stage/browser
+          cp "$(command -v node)" stage/bin/node
+          cp "$(dirname "$(command -v node)")/../LICENSE" stage/bin/LICENSE.node
+          cp psina/lan/versions.json stage/
+          for d in potask smelt shnir; do git -C "$d" archive HEAD | tar -xf - -C stage/"$d"; done
+          for d in psina potask lode-joint smelt shnir sharilla; do echo "$d $(git -C "$d" rev-parse HEAD)"; done > stage/revisions.txt
+          cp sharilla/LICENSE stage/sharilla/ || cp sharilla/LICENSE* stage/sharilla/
+          cp lode-joint/LICENSE* stage/lode/
+          tar -czf binaries.tar.gz -C stage .
+          sha256sum binaries.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ubuntu-lan-stage
+          path: binaries.tar.gz
+          retention-days: 2
+          compression-level: 0

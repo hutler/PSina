@@ -1,0 +1,10 @@
+{
+  "run": 52161332475,
+  "commit": "2203c505609bc5ec98998985d90ebd318b516090",
+  "archives": {
+    "T227-combined-ubuntu-24.04": "5fc2039ed2562b0af3df7f04342f20050f30ce43b605db5d3e35228c81c5f164",
+    "T227-combined-windows-2022": "f924960ddbd4d7321ff0a3526af0a5522b582b305cab741e581fb1f755b4d85e",
+    "T227-core-ubuntu-24.04": "c23a694d089d45c074e31888343af134d2d5375fd92d3ff9241b14a384764f54",
+    "T227-core-windows-2022": "e92005bd72341e00f6bbd666bc5ea53b1d1334a8d2b5a4edf36c2ac214bec6a8"
+  }
+}

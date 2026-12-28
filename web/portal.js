@@ -226,7 +226,17 @@ const portal = (() => {
       menu.append(item);
     }
     menu.hidden = false;
+    await accountLink();
   }
+  async function accountLink() {
+    if (!me) return;
+    const key = location.hash.slice(1);
+    if (key === 'security') {
+      await navigate('profile');
+      byId('security').focus();
+    } else if (key === 'profile' || key === 'requests') await navigate(key);
+  }
+  window.addEventListener('hashchange', accountLink);
   async function navigate(key) {
     for (const item of byId('menu').children) {
       if (item.dataset.page === key) {

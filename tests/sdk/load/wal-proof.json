@@ -1,0 +1,11 @@
+{
+  "run": 52170289134,
+  "commit": "e02eaf0c581e19d28230a0150e31f122053beb0a",
+  "archives": {
+    "T227-wal-combined-natural-1-windows-2022": "10519c8bacc9169670089f06d4b25f86d048abec473cb60e4e3672f9234c3cf4",
+    "T227-wal-core-forced-1-windows-2022": "64890774a261f0703284c6acc84da732975cbba4930cd5b13d89ba15152e30b0",
+    "T227-wal-core-natural-1-ubuntu-24.04": "5dba3f3cc7d73f2f78dae70e4ed00fcc0ed47f955e7ac6feb289ca4c68ef1aee",
+    "T227-wal-core-natural-1-windows-2022": "73edfb28e1e9211cf2044796c54384c01230d39d1f147f1889ef858ba79c7a37",
+    "T227-wal-core-natural-2-windows-2022": "abd032b167ba0b32714175aedb3555393bc54e9cb363b94c9501ecd2b615176c"
+  }
+}

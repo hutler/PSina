@@ -1,0 +1,124 @@
+name: PSina 968 - six services on one Ubuntu host
+on:
+  push:
+    branches: ['ci/psina-968-six']
+permissions:
+  contents: read
+
+jobs:
+  six:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      SMELTER_M10_TIDE: '1'
+      SMELTER_M10_JOINT: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: psina
+          fetch-depth: 15
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/POTaskUHA
+          ref: b1d9816a308b8e10dc3eb63a05f42bf0bd8a561d
+          path: potask
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/UmpaLumpaCDCI
+          ref: c35dc4a7b517107b8f344bbbe5ad4204e6b2e799
+          path: smelt
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Shnir
+          ref: dc815ba8eaefd327f9bc2a848ccef600636e7abe
+          path: shnir
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/Lode
+          ref: f9e07d24a84d315b7ebf0764eb3251c6c48a9d75
+          path: lode-joint
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: hutler/SHARillA
+          ref: 796a624489bc07588d39d1f3be68f599ddf6693f
+          path: sharilla
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - uses: ./smelt/.github/actions/lode
+      - name: Pin issuer and adapters, verify the released SHARillA package
+        run: |
+          set -euo pipefail
+          for p in psina potask lode-joint smelt shnir sharilla; do echo "$p $(git -C "$p" rev-parse HEAD)"; done
+          git -C psina diff --exit-code ccb3e6372ab0e0a936139588649ee8385984e5bf -- src migrations Cargo.toml Cargo.lock build.rs
+          git -C psina diff --exit-code 45b39e5a1a807c52473dcf004ff3ce23a34bb7ac -- adapters
+          test "$(git -C lode-joint rev-parse HEAD:lode/crates)" = 75902a5097006091c036813b9a53e99230f7c1bc
+          test "$(git -C potask rev-parse HEAD:crates/potask-store)" = 3f126723b2282871f77cfac839677bf5e811c8cb
+          curl --retry 3 -fsSL https://github.com/hutler/SHARillA/releases/download/v0.8.0/SHARillA-LAN-Ubuntu-24.04-x64.tar.gz -o server.tar.gz
+          echo '6c409aaeaadda2facaf32e50c96cb76837375b9928e4dd72644dfb209cc6fc03  server.tar.gz' | sha256sum -c -
+          tar xzf server.tar.gz SHARillA-LAN-Ubuntu-24.04-x64/sharilla
+          echo 'bb3dab1ba2c1d85d906680bab8ea53c1f757566d5e84dc0b150f8b0b451091ac  SHARillA-LAN-Ubuntu-24.04-x64/sharilla' | sha256sum -c -
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          {
+            echo "POTASK_ROOT=$PWD/potask"
+            echo "SMELTER_ROOT=$PWD/smelt"
+            echo "SHNIR_ROOT=$PWD/shnir"
+            echo "LODE_BIN=$PWD/lode-joint/lode/target/debug"
+            echo "SHARILLA_ROOT=$PWD/sharilla"
+            echo "SHARILLA_BINARY=$PWD/SHARillA-LAN-Ubuntu-24.04-x64/sharilla"
+            echo "SMELTER_PLAYWRIGHT=$RUNNER_TEMP/browser/node_modules/playwright-core"
+            echo "SMELTER_CHROME=$(command -v google-chrome)"
+          } >> "$GITHUB_ENV"
+          google-chrome --version
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build unmodified issuer and tracker with the operator launcher
+        run: |
+          set -euo pipefail
+          (cd psina && npm ci --no-audit --no-fund --ignore-scripts && cargo build --locked --example lab-cert --bin psina)
+          (cd potask && npm ci --prefix web --no-audit --no-fund --ignore-scripts && npm run build --prefix web && cargo build --locked --bin potask && test -x target/debug/potask)
+      - name: Check tracker session isolation, MFA, restart and standalone recovery
+        working-directory: psina
+        id: tracker
+        run: |
+          set -euo pipefail
+          umask 077
+          node "$POTASK_ROOT/tests/psina-web.mjs"
+          node "$POTASK_ROOT/tests/psina-operator.mjs"
+      - name: Build services for joint run
+        if: ${{ !cancelled() && steps.tracker.outcome != 'skipped' }}
+        id: build
+        run: |
+          set -euo pipefail
+          (cd shnir && npm --prefix web ci && npm --prefix web run build && cargo build --locked -p shnir)
+          (cd lode-joint/lode && cargo build --locked --bin lode --bin loded)
+          (cd smelt && npm --prefix web ci && npm --prefix web run build && cargo build --locked --workspace)
+          df -h .
+      - name: Five clients, local ACL, revoke, outage and recovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: psina
+        run: |
+          umask 077
+          SIX_EXIT=outage node scripts/test-six.mjs
+      - name: Five clients, real browser MFA, revoke and signed logout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: psina
+        run: |
+          umask 077
+          SIX_EXIT=global node scripts/test-six.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: six-ubuntu-reports
+          path: psina/target/six-*.json
+          if-no-files-found: error
+          retention-days: 7

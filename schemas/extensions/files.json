@@ -1,0 +1,22 @@
+{
+  "schema_major": 1,
+  "service_type": "studio.files",
+  "revision": 1,
+  "capabilities": {
+    "login": "oidc",
+    "permissions": [
+      "file.upload",
+      "file.read",
+      "share.create",
+      "share.revoke"
+    ],
+    "activity": [
+      "share.created",
+      "share.revoked",
+      "share.expired"
+    ],
+    "widgets": [
+      "recent-items"
+    ]
+  }
+}

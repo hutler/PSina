@@ -1,0 +1,110 @@
+name: PSina M21 messenger
+on:
+  push:
+    branches: ['m21/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  messenger:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          rustup component add clippy rustfmt
+          rustc -Vv
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --bin psina --example lab-cert
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: T211 verify the upstream Element Web archive
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/element-hq/element-web/releases/download/v1.12.38/element-v1.12.38.tar.gz -o element.tar.gz
+          echo 'ecd24924da6c39a4d2bd73ec8855f710306435bb578705976fb8e8c8071e133c  element.tar.gz' | sha256sum --check
+          mkdir element
+          tar -xzf element.tar.gz --strip-components=1 -C element
+          test -s element/index.html
+          echo "ELEMENT_DIR=$RUNNER_TEMP/element" >> "$GITHUB_ENV"
+      - run: python tests/messenger/packages.py
+      - name: T211 isolate Linux service on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          $dir=Join-Path $env:RUNNER_TEMP m21packages
+          $file=Join-Path $dir qemu.exe
+          curl.exe -fsSL --retry 3 --max-time 180 https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe -o $file
+          if((Get-FileHash $file -Algorithm SHA512).Hash -ne 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8'){throw 'QEMU'}
+          7z x -y "-o$dir/qemu" $file
+          & "$dir/qemu/qemu-system-x86_64.exe" --version
+          python tests/messenger/initramfs.py
+      - name: T211 isolate Linux service on Ubuntu
+        if: runner.os == 'Linux'
+        run: bash tests/messenger/setup.sh
+      - name: Verify the isolated issuer and homeserver
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          foreach($file in Get-ChildItem messenger/*.mjs,tests/messenger/*.mjs){ node --check $file.FullName }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/a21"
+          $binary=if($IsWindows){'target/debug/psina.exe'}else{'target/debug/psina'}
+          $paths=Get-ChildItem $binary,messenger/*.mjs,tests/messenger/*,schemas/extensions/messenger.json,workspace/*.mjs,workspace/public/*,examples/oidc/client.mjs,examples/oidc/web.mjs -File
+          $paths | ForEach-Object {
+            $path=[IO.Path]::GetRelativePath($PWD.Path,$_.FullName).Replace('\','/')
+            (Get-FileHash $_.FullName).Hash.ToLowerInvariant()+'  '+$path
+          } | Set-Content "$env:RUNNER_TEMP/a21/inputs.txt"
+          node tests/messenger/pilot.mjs
+      - name: A03 original issuer and existing client regression
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          node --test scripts/test-oidc-client.mjs
+          node scripts/test-oidc-sql.mjs
+          node scripts/test-oidc.mjs
+          node scripts/test-oidc-browser.mjs
+          foreach($line in Get-Content "$env:RUNNER_TEMP/a21/inputs.txt"){
+            $sum,$path=$line -split '  ',2
+            if((Get-FileHash $path).Hash -ne $sum){ throw 'changed input' }
+          }
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: A21-${{ matrix.os }}
+          path: ${{ runner.temp }}/a21/
+          if-no-files-found: error

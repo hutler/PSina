@@ -164,7 +164,10 @@ async fn begin(
         )
         .await?;
         tx.execute("INSERT INTO psina.oidc_codes(verifier,client_id,session_id,redirect_uri,nonce,challenge)
-          VALUES ($1,$2,$3::text::uuid,$4,$5,$6)",&[&hash(&code),&id,&sid,&uri,&nonce,&challenge]).await?;
+          VALUES ($1,$2,$3::text::uuid,$4,$5,$6)",&[&hash(&code),&id,&sid,&uri,&nonce,&challenge]).await
+            .map_err(|err| if err.code().is_some_and(|s|s.code()=="42501") {
+                Error("access_denied")
+            } else { Error::from(err) })?;
         tx.commit().await?;
         redirect.query_pairs_mut().append_pair("code", &code);
     } else if prompt == "none" {
@@ -250,6 +253,14 @@ pub(super) async fn token(
     let mut db = database::open(&op.db).await?;
     let id = authenticate(&db, &headers, &p).await?;
     let tx = db.transaction().await?;
+    // Take the lifecycle lock before consuming the code. A concurrent pause
+    // takes the exclusive side before it locks the installation and codes.
+    tx.query_opt(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended(client_id,17041))
+         FROM psina.extension_trust WHERE client_id=$1",
+        &[&id],
+    )
+    .await?;
     let code = tx
         .query_opt(
             "DELETE FROM psina.oidc_codes WHERE verifier=$1 AND client_id=$2 AND redirect_uri=$3
@@ -265,15 +276,18 @@ pub(super) async fn token(
         .ok_or(GRANT)?;
     let nonce: &str = code.get(0);
     let session: &str = code.get(1);
-    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM coalesce(external_auth,created)))::bigint,login_factor,gen_random_uuid()::text,external_mfa
+    let row=tx.query_opt("SELECT principal_id,floor(extract(epoch FROM coalesce(external_auth,created)))::bigint,login_factor,gen_random_uuid()::text,external_mfa,
+        psina.extension_expiry($2,principal_id,id)
         FROM psina.sessions WHERE id=$1::text::uuid AND epoch=psina.live_epoch(principal_id)
         AND created>clock_timestamp()-interval '8 hours' AND seen>clock_timestamp()-interval '30 minutes'
-        AND psina.session_allowed(id) AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa) FOR SHARE",&[&session]).await?.ok_or(GRANT)?;
+        AND psina.session_allowed(id) AND ((external_source IS NULL AND login_factor<>'unknown') OR external_mfa) FOR SHARE",&[&session,&id]).await?.ok_or(GRANT)?;
     let sub: &str = row.get(0);
     let sid: &str = row.get(3);
     let time = now()?;
     let authenticated: i64 = row.get(1);
-    let expiry = (time + 300).min(authenticated + 28800);
+    let expiry = (time + 300)
+        .min(authenticated + 28800)
+        .min(row.get::<_, Option<i64>>(5).unwrap_or(i64::MAX));
     if expiry <= time {
         return Err(GRANT);
     }
@@ -322,6 +336,7 @@ pub(super) async fn userinfo(
     let db = database::open(&op.db).await?;
     let row=db.query_opt("SELECT g.principal_id FROM psina.oidc_grants g JOIN psina.sessions s ON g.session_id=s.id
         JOIN psina.oidc_clients c USING(client_id) WHERE g.access_hash=$1 AND g.revoked_at IS NULL
+        AND psina.extension_token_allowed($1)
         AND g.expires_at>clock_timestamp() AND c.enabled AND psina.session_allowed(s.id) AND s.epoch=psina.live_epoch(g.principal_id)
         AND s.created>clock_timestamp()-interval '8 hours' AND s.seen>clock_timestamp()-interval '30 minutes'",
         &[&hash(value)]).await?.ok_or(Error("invalid_token"))?;

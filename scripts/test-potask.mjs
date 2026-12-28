@@ -24,7 +24,16 @@ await withProduct(async ({artists,db,connect,lab})=>{
     assert.equal(snapshot(root,f),before);
     assert.deepEqual(job(f.running),running);
     const installation='potask-sq', team_id=f.team;
-    const adapter=bridge({installation,call,team_id});
+    let duringRead;
+    const adapter=bridge({installation,team_id,async call(op,input){
+      const value=await call(op,input);
+      if(op==='task.list' && duringRead){
+        const pause=duringRead;
+        duringRead=undefined;
+        await pause();
+      }
+      return value;
+    }});
     const login=async()=> (await local('','auth.login',{username,password})).token;
     const act=(t,op,v={})=>local(t,op,{project_id:project,...v});
     const who=t=>act(t,'whoami');
@@ -64,6 +73,9 @@ await withProduct(async ({artists,db,connect,lab})=>{
     await assert.rejects(adapter.signIn(site,primary));
     await site.grant();
     await site.grant(team,artists.b);
+    for(const delta of [{azp:'other'},{iss:'https://other.invalid'},{sid:''}]){
+      await assert.rejects(adapter.signIn(site,{...primary,claims:{...primary.claims,...delta}}),{code:'denied'});
+    }
     const author=await adapter.signIn(site,primary);
     const artist=await adapter.signIn(site,secondary);
     console.log(JSON.stringify({T112:'POTaskUHA',sha256:api.sha256,schema:7,author:owner,
@@ -73,10 +85,16 @@ await withProduct(async ({artists,db,connect,lab})=>{
     await tasks({artist,author,f});
     await work({site,propose,f,call,author,job,row});
     const idle=await adapter.signIn(site,primary);
-    await site.revoke(team);
-    await assert.rejects(author.run('task.list'));
+    duringRead=()=>site.revoke(team,{offline:true});
+    await assert.rejects(author.run('task.list'),{code:'denied'});
+    assert.equal(duringRead,undefined);
+    await site.sync();
     await site.grant(team);
-    await assert.rejects(idle.run('task.list'));
+    for(const old of [author,idle])await assert.rejects(old.run('task.list'),{code:'denied'});
+    const fresh=await adapter.signIn(site,await site.login());
+    assert.equal((await fresh.run('task.list')).count,2);
+    fresh.logout();
+    await assert.rejects(fresh.run('task.list'),{code:'denied'});
     assert.equal((await artist.run('task.get',{task_id:task.id})).id,task.id);
     if(process.env.PSINA_MAINTENANCE==='1'){
       await (await import('./maintenance.mjs')).exerciseMaintenance({lab,site});
@@ -98,7 +116,8 @@ await withProduct(async ({artists,db,connect,lab})=>{
     assert.equal(active().active,1);
     console.log(JSON.stringify({A11:installation,before,after,rollback:true,
       originalLease:running.generation,released:job(f.running).status,
-      activationPreserved:true,oldSessionsDenied:true,localOwnerLogin:true}));
+      activationPreserved:true,oldSessionsDenied:true,localOwnerLogin:true,
+      deniedDuringRead:true,activeAndIdleDenied:true,newSessionAllowed:true,wrongClientDenied:true}));
   });
 });
 

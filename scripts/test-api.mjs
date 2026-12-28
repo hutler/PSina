@@ -12,6 +12,13 @@ await withAdapters(async ({lab,db,owner,artist,product,subject,project,a,b,write
   assert.deepEqual(schema,JSON.parse(readFileSync('schemas/v1/openapi.json','utf8')));
   for (const [path,route] of Object.entries(schema.paths)) {
     if(route.get && !path.includes('{')) {
+      if(path==='/workspace' || path==='/workspace/management'){
+        assert.deepEqual(route.get.security,[{workspace:[]}]);
+        const resource=path.slice(1)+(path.endsWith('/management')?'?project='+project:'');
+        // Even a studio owner's ordinary account cookie is not a portal client.
+        await lead(resource,undefined,403);
+        continue;
+      }
       const r=await lead(path.slice(1));
       if(path==='/whoami')assert.equal(r.data.id,owner.id);
       else assert.ok(Array.isArray(r.data.items));

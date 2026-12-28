@@ -1,0 +1,26 @@
+name: PSina M22 ecosystem
+on:
+  push:
+    branches: ['m22/**']
+    paths:
+      - '.github/workflows/m22-pilot.yml'
+      - '.github/workflows/m16-products.yml'
+      - '.github/actions/m22-services/**'
+      - 'scripts/test-ecosystem.mjs'
+      - 'src/adapter*.rs'
+      - 'tests/pilot/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pilot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    uses: ./.github/workflows/m16-products.yml
+    with:
+      development: true
+      journey: true
+      os: ${{ matrix.os }}
+      candidate: M17-${{ matrix.os }}

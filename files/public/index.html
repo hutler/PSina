@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Файлы · PSina</title>
+  <link rel="stylesheet" href="/files.css">
+  <script defer src="/files.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <header>
+    <div class="frame bar">
+      <a class="brand" href="/" aria-label="PSina · Файлы">
+        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+          <rect width="40" height="40" rx="13" fill="#9ef1d9"/>
+          <path fill="#102c34" d="M8 9l8 6h8l8-6-2 16-10 7-10-7z"/>
+          <path fill="#9ef1d9" d="M12 19h5v3h-5zm11 0h5v3h-5zm-6 6h6l-3 3z"/>
+        </svg>
+        PSina <span>Файлы</span>
+      </a>
+      <div id="account" hidden>
+        <span id="person"></span>
+        <button id="logout" type="button">Выйти</button>
+      </div>
+    </div>
+  </header>
+  <main class="frame" id="main" tabindex="-1">
+    <div id="intro">
+      <svg viewBox="0 0 230 172" class="art" aria-hidden="true">
+        <circle cx="119" cy="85" r="79" fill="#e1f4ec"/>
+        <ellipse cx="117" cy="146" rx="85" ry="7" fill="#c7e4dc"/>
+        <path d="M33 53q0-9 9-9h44l13 14h80q8 0 8 8v72H42q-9 0-9-10z" fill="#215864"/>
+        <g transform="rotate(-10 99 97)">
+          <rect x="61" y="29" width="88" height="95" rx="7" fill="#86c8f2"/>
+          <path d="M68 97 91 63l19 20 12-10 24 24" fill="#446f9c"/>
+          <circle cx="81" cy="48" r="8" fill="#fff5c3"/>
+        </g>
+        <g transform="rotate(10 134 88)">
+          <rect x="99" y="23" width="70" height="108" rx="7" fill="white" stroke="#bfd7d4" stroke-width="2"/>
+          <path d="M111 42h32m-32 12h45m-45 12h45" stroke="#73a399" stroke-width="4" stroke-linecap="round"/>
+        </g>
+        <path d="M34 134 49 81q2-9 11-9h133q11 0 8 11l-14 50q-2 9-11 9H43q-12 0-9-8" fill="#128877"/>
+        <path d="M149 107h-10m-9 0h-24m15-9 9 9-9 9" stroke="#c6ffeb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M29 81h-7m11 13H14m166-68h13m-7-7v14" stroke="#429b8c" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <div id="welcome">
+        <h1>Файлы проекта</h1>
+        <p>Проверяем доступ…</p>
+        <noscript>Для работы сервиса включите JavaScript.</noscript>
+      </div>
+    </div>
+    <div id="desk" hidden>
+      <div class="heading">
+        <div><p id="project"></p><h1>Файлы проекта</h1></div>
+        <div class="actions">
+          <button id="refresh" type="button">Обновить</button>
+          <button id="upload" type="button" class="primary">Загрузить</button>
+        </div>
+      </div>
+      <nav id="sections" aria-label="Разделы файлов">
+        <button id="files" type="button">Мои файлы</button>
+        <button id="received" type="button">Полученные <span id="count" aria-live="polite"></span></button>
+        <button id="sent" type="button">Отправленные</button>
+      </nav>
+      <p id="message" role="status" aria-live="polite"></p>
+      <section id="items" aria-label="Список файлов"></section>
+    </div>
+  </main>
+  <dialog id="dialog" aria-labelledby="title">
+    <div class="dialog-head">
+      <h2 id="title"></h2>
+      <button id="close" class="square" type="button" aria-label="Закрыть"></button>
+    </div>
+    <div id="content"></div>
+    <p id="result" role="status"></p>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,134 @@
+name: PSina M20 activity
+on:
+  push:
+    branches: ['m20/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    uses: ./.github/workflows/m19.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      activity: true
+  profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: F20 timing and outage
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/a20-load"
+          sha256sum activity/*.mjs tests/activity/load.mjs > "$RUNNER_TEMP/a20-load/sha256.txt"
+          node tests/activity/load.mjs
+          sha256sum --check "$RUNNER_TEMP/a20-load/sha256.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: A20-Profile-${{ matrix.os }}
+          path: ${{ runner.temp }}/a20-load/
+          if-no-files-found: error
+  activity:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: T201 activity contract
+        run: |
+          echo "image=$ImageOS build=$ImageVersion rev=$GITHUB_SHA"
+          node --version
+          mkdir -p "$RUNNER_TEMP/a20"
+          sha256sum activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs \
+            workspace/public/* schemas/extensions/activity*.json migrations/044_file_planning.sql > "$RUNNER_TEMP/a20/inputs.txt"
+          for file in activity/*.mjs activity/products/*.mjs tests/activity/*.mjs workspace/*.mjs workspace/public/*.js; do
+            node --check "$file"
+          done
+          node tests/activity/contract.mjs
+      - name: T202 commit, retry, gaps, conflict and recovery
+        run: node tests/activity/journal.mjs
+      - name: T203 visibility and safe presentation
+        run: |
+          node tests/activity/visibility.mjs
+          node tests/activity/summary.mjs
+      - run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          rustup component add clippy rustfmt
+          rustc -Vv
+          rustc -V > compiler.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: deps
+        with:
+          key: workspace-dev-v1-${{ runner.os }}-${{ hashFiles('compiler.txt','Cargo.*') }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: Validate OpenAPI and build the issuer
+        id: build
+        run: |
+          node scripts/openapi.mjs
+          cargo build --locked --quiet --bin psina --example lab-cert
+          mkdir -p "$RUNNER_TEMP/a20"
+          binary=target/debug/psina
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          sha256sum "$binary" activity/*.mjs activity/products/*.mjs workspace/*.mjs workspace/public/* \
+            examples/oidc/client.mjs migrations/042_workspace.sql schemas/v1/openapi.json \
+            tests/activity/*.mjs schemas/extensions/activity*.json tests/workspace/*.mjs > "$RUNNER_TEMP/a20/sha256.txt"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+          path: |
+            target/debug/build
+            target/debug/deps
+            target/debug/.fingerprint
+      - name: T204 isolated file decisions on a fresh database
+        run: |
+          npm ci --prefix files/checker --no-audit --no-fund --ignore-scripts
+          node tests/activity/products.mjs files
+      - name: A20 five mutually authenticated sources and snapshot recovery
+        run: node tests/activity/transport.mjs
+      - name: T208 portal and Chrome
+        if: always() && steps.build.outcome == 'success'
+        run: node tests/activity/browser.mjs
+      - name: Confirm identical components
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          sha256sum --check "$RUNNER_TEMP/a20/inputs.txt"
+          sha256sum --check "$RUNNER_TEMP/a20/sha256.txt"
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: A20-${{ matrix.os }}
+          path: ${{ runner.temp }}/a20/
+          if-no-files-found: error

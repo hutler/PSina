@@ -31,6 +31,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "127.0.0.2",
             "127.0.0.3",
             "127.0.0.4",
+            "127.0.0.5",
+            "127.0.0.6",
+            "psina.studio.test",
+            "tasks.studio.test",
+            "smelter.studio.test",
+            "shnir.studio.test",
+            "lode.studio.test",
+            "kb.studio.test",
         ]
         .map(String::from)
         .to_vec(),
@@ -51,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signing = KeyPair::generate()?;
     save("adapter-ca.pem", adapters.self_signed(&signing)?.pem())?;
     let issuer = Issuer::new(adapters, signing);
-    for name in ["a", "b", "c", "d"] {
+    for name in ["a", "b", "c", "d", "e", "f", "g"] {
         let mut leaf = CertificateParams::new(Vec::<String>::new())?;
         // All peers share the same subject. Only the exact leaf identifies a peer.
         leaf.distinguished_name

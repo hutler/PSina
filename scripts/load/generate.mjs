@@ -56,8 +56,13 @@ async function independent(t){
   check(addresses.length && addresses.every(x=>!ips.includes(x.address) && x.family===4 &&
     /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x.address)),'separate_host_required');
 }
-export async function generate(c){
+// Same open-loop rates as the main profile. Only the local A22 harness may
+// supply the synchronized start callback, including in duration diagnostics.
+export const diagnostic=Object.freeze({...profiles.main,warmup:5,duration:20});
+export const walProfile=Object.freeze({...profiles.main,warmup:300,duration:330});
+export async function generate(c,onStart){
   const localRun=!!c.ticket;
+  const pilot=localRun && c.mode==='a22' && typeof onStart==='function';
   if(!localRun){
     check(['main','soak'].includes(c.mode),'wrong_profile');
     privatePath(c.handoff);
@@ -67,7 +72,7 @@ export async function generate(c){
   const t=localRun?c.ticket:read(c.handoff);
   const {mode,runId,binarySha256,issuer,clientId,clientSecret,redirectUri}=t;
   const ca=readFileSync(c.ca),cert=readFileSync(c.clientCert),key=readFileSync(c.clientKey);
-  check((localRun?['smoke','hosted'].includes(mode):binarySha256===c.binarySha256) && mode===c.mode &&
+  check((localRun?pilot||['smoke','hosted'].includes(mode):binarySha256===c.binarySha256) && mode===c.mode &&
     t.caSha256===sha(ca) && t.peerSha256===sha(cert) && t.seeds.length===scale.people,'wrong_lab');
   if(!localRun)await independent(t);
   const rp=await createClient({issuer,clientId,clientSecret,redirectUri,ca});
@@ -145,7 +150,21 @@ export async function generate(c){
   check(first.ok,'initial_login_failed');
   await exchange(0,first.cookie);
   check((await decide(0,pool[0])).ok && (await decide(4,pool[0])).ok,'initial_decision_failed');
-  const p=profiles[mode],totalMs=(p.duration+p.warmup)*1000;
+  if(pilot){
+    // Let each of the four decision connections execute the real statement
+    // repeatedly before the open-loop burst. No retries or discarded errors.
+    const cold=[];
+    try{
+      for(let index=0;index<40;index++){
+        const begin=performance.now();
+        const r=await decide(index,pool[0]);
+        cold.push({index,status:r.status,ok:r.ok,leak:r.leak,allowed:r.allowed,
+          effect:r.effect,latencyMs:performance.now()-begin});
+        check(r.ok && !r.leak,'connection_preparation_failed');
+      }
+    }finally{save(join(c.out,'preparation.json'),cold);}
+  }
+  const p=pilot?(c.walRun?walProfile:c.durationRun?profiles.hosted:diagnostic):profiles[mode],totalMs=(p.duration+p.warmup)*1000;
   const reserved=1+Math.ceil((p.duration+p.warmup)*p.logins/p.rotate);
   const recurring=scale.people-reserved;
   check(recurring/p.logins>=45,'insufficient_totp_accounts');
@@ -181,6 +200,7 @@ export async function generate(c){
     inFlight.add(task);
   }
   try{
+    if(pilot)onStart({clock,start});
     // Open loop. Late starts and overload remain in the trace and affect the verdict.
     const ratio=p.decisions/p.logins;
     for(let d=0;d<totalMs*p.decisions/1000;d++){

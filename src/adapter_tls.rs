@@ -124,6 +124,10 @@ impl Listener {
             .header_read_timeout(Duration::from_secs(5));
         let routes = Router::new()
             .route("/adapter/{installation}", any(handle_request))
+            .route(
+                "/adapter/{installation}/smelter.m10.v1",
+                any(handle_request),
+            )
             .fallback(|| async { denied() })
             .with_state(Arc::new(adapter::AdapterDb::new(self.db)));
         let routes = crate::clock::guard(routes, self.clock);
@@ -147,7 +151,9 @@ async fn handle_request(
 ) -> Response {
     let work = async {
         let (parts, body) = request.into_parts();
-        let id = parts.uri.path().strip_prefix("/adapter/").ok_or(())?;
+        let path = parts.uri.path().strip_prefix("/adapter/").ok_or(())?;
+        let extension = path.strip_suffix("/smelter.m10.v1");
+        let id = extension.unwrap_or(path);
         let mut types = parts.headers.get_all(header::CONTENT_TYPE).iter();
         let content_type = types.next().ok_or(())?.to_str().map_err(|_| ())?;
         if parts.method != Method::POST
@@ -172,6 +178,9 @@ async fn handle_request(
         let value: Value = crate::proof::parse(&bytes)?;
         if !value.is_object() {
             return Err(());
+        }
+        if extension.is_some() {
+            return adapter::smelter_m10(&db, id, &channel.fingerprint, value).await;
         }
         adapter::dispatch(&db, id, &channel.fingerprint, value).await
     };

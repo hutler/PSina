@@ -1,0 +1,10 @@
+{
+  "name": "psina-file-checker",
+  "private": true,
+  "engines": {"node": ">=24"},
+  "dependencies": {
+    "jpeg-js": "0.4.4",
+    "pdf-lib": "1.17.1",
+    "pngjs": "7.0.0"
+  }
+}

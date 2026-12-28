@@ -214,20 +214,89 @@ async function lineage(ctx,server,store) {
       assert.ok(same(await summary.run('search',{q:sh.northEvent.marker}),{items:[]}));
       denied.push('Shnir other project search');
 
-      const before=performance.now();
-      await taskSite.exclude();
-      const syncMs=Math.ceil(performance.now()-before);
-      assert.ok(syncMs<=10000,'Project withdrawal exceeded 10 seconds');
-      const matrix=await access(ctx.owner,'matrix',{project,subject:artists.a.id});
-      assert.equal(matrix.rights.length,0);
-      await reject('revoked task',taskRead());
-      await reject('revoked revision',read(),null);
-      await reject('revoked package',session.run('package',{...location,offset:0}));
-      await reject('revoked summary',summary.run('summary'));
-      for(const [site,identity] of clients) {
-        assert.equal(await site.check(identity.accessToken),false);
-        assert.equal(site.client.state().assignments.length,0);
+      let recovery,denyRepeated;
+      async function exclude(){
+        const before=performance.now();
+        await taskSite.exclude();
+        return Math.ceil(performance.now()-before);
       }
+      const external=[];
+      async function deniedProducts(){
+        if(process.env.PSINA_M22==='native')assert.equal(external.length,4);
+        for(const [site,login] of external)assert.equal(await site.check(login.accessToken),false);
+        const matrix=await access(ctx.owner,'matrix',{project,subject:artists.a.id});
+        assert.equal(matrix.rights.length,0);
+        await reject('revoked task',taskRead());
+        await reject('revoked revision',read(),null);
+        await reject('revoked package',session.run('package',{...location,offset:0}));
+        await reject('revoked summary',summary.run('summary'));
+        if(process.env.PSINA_M22==='native')await denyRepeated();
+        for(const [site,identity] of clients) {
+          assert.equal(await site.check(identity.accessToken),false);
+          assert.equal(site.client.state().assignments.length,0);
+        }
+      }
+      async function resync(){
+        for(const [site] of clients){
+          const previous=site.client.state();
+          site.stopAdapter();
+          const next=await site.startAdapter();
+          assert.ok(!next.pendingAck && !next.reconcile && !next.assignments.length &&
+            next.generation>previous.generation && next.sequence>previous.sequence);
+        }
+        for(const [site,login] of [...clients,...external])
+          await assert.rejects(site.rp.userinfo(login.accessToken));
+        await deniedProducts();
+        const copies=await recovery.verify();
+        await deniedProducts();
+        return {resynchronized:clients.length,oldTokensRejected:clients.length+external.length,
+          oldReadsDenied:4,repeatedReadsDenied:4,remainingRights:0,retainedStores:true,copies};
+      }
+      let syncMs;
+      if(process.env.PSINA_M22==='native'){
+        const {journey}=await import('../tests/pilot/journey.mjs');
+        async function repeat(person){
+          for(const [site,original] of clients){
+            const login=await site.login(person);
+            assert.ok(login.claims.azp===site.clientId && login.claims.iss===ctx.lab.base &&
+              login.claims.sub===artists.a.id && login.claims.sid!==original.claims.sid);
+            external.push([site,login]);
+          }
+          const [[,tasks],[,revisions],[,builds],[,reportsLogin]]=external;
+          // Reopening an exclusive adapter invalidates its bound sessions.
+          // Open the second set of product sessions after the backups so the
+          // exclusion is exercised with working sessions on all four sites.
+          const previousSummary=await summary.run('summary');
+          const {captureStores}=await import('../tests/pilot/stores.mjs');
+          recovery=await captureStores({base:db.root,identities:external,
+            store,server,sm,root,entry,source,result,record});
+          const newTasks=await pt.signIn(taskSite,tasks);
+          assert.deepEqual(await newTasks.run('task.get',{task_id:f.task.id}),card);
+          const newReader=await adapter.signIn(sourceSite,revisions);
+          assert.equal((await reader.read(newReader.token,'rev2',target)).prefix_base64,seen.prefix_base64);
+          const newBuild=await build.signIn(buildSite,builds);
+          assert.equal((await newBuild.run('head',{channel:'qa'})).sha256,entry.sha256);
+          const parts=[];
+          for await(const part of newBuild.stream('package',location)) parts.push(part);
+          assert.equal(hash(Buffer.concat(parts)),entry.sha256);
+          const newReport=await errors.signIn(reportSite,reportsLogin);
+          assert.deepEqual(await newReport.run('summary'),previousSummary);
+          denyRepeated=async()=>{
+            await reject('revoked external task',newTasks.run('task.get',{task_id:f.task.id}));
+            await reject('revoked external revision',reader.read(newReader.token,'rev2',target),null);
+            await reject('revoked external package',newBuild.run('package',{...location,offset:0}));
+            await reject('revoked external summary',newReport.run('summary'));
+          };
+        }
+        try{
+          const run=await journey(ctx,{exclude,denied:deniedProducts,resync,repeat});
+          syncMs=run.syncMs;
+        }finally{recovery?.close();}
+      }else{
+        syncMs=await exclude();
+        await deniedProducts();
+      }
+      assert.ok(syncMs<=10000,'Project withdrawal exceeded 10 seconds');
       assert.equal(await fixture.check(),fixture.history);
       sm.checkHistory();
       assert.equal(history(root,sh.limit),sh.before);
@@ -265,7 +334,7 @@ const evidence=await withProduct(async ctx=>{
     assert.ok(result?.chain);
     return result;
   } finally {await server.close();}
-});
+},{pilot:process.env.PSINA_M22==='native'});
 assert.equal(fileHash('target/debug/psina'+exe),psinaSha256);
 const report={T165:true,commit:GITHUB_SHA,os:ECOSYSTEM_OS,platform:process.platform,
   candidate:ECOSYSTEM_CANDIDATE,psinaSha256,fixtures,...evidence};

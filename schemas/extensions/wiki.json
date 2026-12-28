@@ -1,0 +1,17 @@
+{
+  "schema_major": 1,
+  "service_type": "studio.wiki",
+  "revision": 1,
+  "capabilities": {
+    "login": "oidc",
+    "permissions": [
+      "article.read"
+    ],
+    "activity": [
+      "article.updated"
+    ],
+    "widgets": [
+      "recent-items"
+    ]
+  }
+}
