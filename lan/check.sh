@@ -10,7 +10,10 @@ ip=192.168.56.10
 export SIX_CI_NS=1
 sudo ip netns add pilotclient
 cleanup() {
-  test ! -f session/operator.json || ./pilot.sh stop
+  if [[ -f session/operator.json ]]; then
+    ./pilot.sh stop
+    wait "$pid" || true
+  fi
   sudo ip netns delete pilotclient || true
   sudo ip link delete pilotserver 2>/dev/null || true
 }

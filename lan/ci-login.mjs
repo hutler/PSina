@@ -16,9 +16,9 @@ try {
   await page.goto('https://'+ip+':8450/')
   assert.equal(await page.locator('a').count(),6)
   await page.goto(origins.tasks)
-  const pending=page.context().waitForEvent('page',{timeout:20000})
+  // The tracker's location.assign redirects this tab to the issuer.
   await page.getByRole('button',{name:'Войти через PSina'}).click()
-  const auth=await pending
+  const auth=page
   await auth.waitForURL(u=>u.origin===origins.psina,{waitUntil:'domcontentloaded',timeout:20000})
   await auth.locator('#guest').waitFor()
   assert.equal(new URL(auth.url()).origin,origins.psina)
